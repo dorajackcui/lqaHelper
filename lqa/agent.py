@@ -19,7 +19,15 @@ HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 def codex_executable():
     folder = Path(os.environ.get("LOCALAPPDATA", "")) / "OpenAI" / "Codex" / "bin"
     choices = sorted(folder.glob("*/codex.exe"), key=lambda p: p.stat().st_mtime, reverse=True)
-    return str(choices[0]) if choices else shutil.which("codex.exe") or shutil.which("codex")
+    if choices:
+        return str(choices[0])
+    on_path = shutil.which("codex.exe") or shutil.which("codex")
+    if on_path:
+        return on_path
+    # A running workbench still has the PATH from before the user installed the CLI.
+    local = os.environ.get("LOCALAPPDATA")
+    installed = Path(local) / "Programs" / "OpenAI" / "Codex" / "bin" / "codex.exe" if local else None
+    return str(installed) if installed and installed.is_file() else None
 
 
 def check_login(exe):

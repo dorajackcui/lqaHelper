@@ -137,7 +137,8 @@ export function AgentSettings({ state, close, refresh }) {
         onChange={e => action("/api/reasoning-effort", { reasoningEffort: e.target.value }, "推理强度已保存")}>{Object.entries(state.reasoningEfforts || {}).map(([value,label]) =>
           <NativeSelectOption key={value} value={value}>{label}</NativeSelectOption>)}</NativeSelect>
         <p className="hint" id="effort-hint">自动保存。所有项目从下一次截图分析开始使用所选强度。</p></div>
-      <DialogFooter>{state.connected && <Button id="disconnect" variant="outline" disabled={busy} onClick={() => action("/api/disconnect", {})}>暂停后台分析</Button>}
+      <DialogFooter>{(!state.connected || state.agent === "missing") && <Button asChild variant="link" className="mr-auto"><a href="https://developers.openai.com/codex/cli/#install-codex" target="_blank" rel="noreferrer">首次使用？安装 Codex CLI</a></Button>}
+        {state.connected && <Button id="disconnect" variant="outline" disabled={busy} onClick={() => action("/api/disconnect", {})}>暂停后台分析</Button>}
         {state.agent !== "ready" && <Button id="connect" disabled={busy} onClick={() => action("/api/connect", {})}>{state.agent === "signed_out" ? "打开登录" : "连接 Codex"}</Button>}</DialogFooter>
     </div></Panel>;
 }

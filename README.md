@@ -2,13 +2,17 @@
 
 Windows 本地化测试工作台。按快捷键记录现场，按需画框或写备注，Codex 在后台对照项目词条整理待处理问题。
 
-## 从源码启动
+## Windows 便携版
 
-在 Windows 上安装 Python 3.10 或更高版本，然后在仓库根目录双击 **Start.cmd**。首次启动会下载并校验 ShareX 17.1.0。仓库已包含编译好的前端和 Excel 读取组件。使用 Windows 便携包时，直接解压并运行 **Start.cmd** 即可。
+将 **LQA-Helper-Windows-x64.zip** 完整解压到可写目录，在 **LQA Helper** 文件夹里双击 **Start.cmd**。包内自带 Python、ShareX、Excel 读取组件和编译好的界面。首次启动即可离线使用截图、标注和 Excel 导入功能。
+
+通过 GitHub 的 **Code → Download ZIP** 下载源码时，也可以双击 **Start.cmd**。首次启动需要联网获取 ShareX；电脑缺少 Python 3.10 或更高版本时，还会从 Python 官网下载并校验嵌入式运行时。组件只写入应用目录。
+
+需要后台 AI 分析时，在 **Codex 设置** 连接已登录的 Codex CLI。新电脑可以从同一弹窗打开官方 Windows 安装指引。安装后回到工作台点 **连接 Codex** 即可。[Codex CLI 官方安装说明](https://developers.openai.com/codex/cli/#install-codex)
 
 ## 开始测试
 
-1. 将 Windows x64 便携包解压到可写目录，双击 **Start.cmd**。工作台会在浏览器中打开。便携包已包含 Python 和 ShareX。
+1. 双击 **Start.cmd** 后，工作台会在默认浏览器中打开。
 2. 选择 **新建项目**，填写名称。可以指定项目归档目录、目标语言和给 Codex 的检查要求。在 **参考文本** 下点 **选择文件…**，或直接拖入 Excel 术语表（`.xlsx`、`.xls`、`.xlsm`）。也支持 CSV、TSV、TXT 和 Markdown。参考文件分块导入，没有固定大小上限。词条表建议包含 ID、原文、译文三列。
 3. 点击左下角的 **Codex → 连接 Codex**。应用复用本机官方 Codex CLI 的登录。若需要登录，按弹出的官方登录流程操作。后台使用 **GPT-6.2 Sol**，每次分析开启一个临时会话。在 **Codex → 推理强度** 中可选择 Low、Medium、High、Extra High、Max 或 Ultra，默认是 **Extra High**。选择会自动保存，所有项目从下一次开始分析的截图起生效。截图卡片的 **分析详情** 会显示本次使用的强度。暂时未连接时，截图先在本地排队。
 4. 返回测试窗口，按 **F8** 截取当前窗口，或按 **F9** 框选区域。这是全新安装的默认键位。要改键，打开 **截屏设置**，点对应动作的 **录入**、按想用的单键或组合键，再点 **保存**。也可以在框内直接输入，比如 `Ctrl+Q` 或 `PrintScreen`。改键即时生效，重启后会记住。旧版升级后会先沿用原来的键位。

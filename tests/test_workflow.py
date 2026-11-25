@@ -17,9 +17,18 @@ from unittest.mock import patch
 
 from app import Handler, WorkspaceServer, csv_report, save_project_upload
 from lqa.capture import Capture
-from lqa.agent import Agent
-from lqa.agent import analyze, run_review_cli, validate_report
+from lqa.agent import Agent, analyze, codex_executable, run_review_cli, validate_report
 from lqa.store import Conflict, EDITOR_LEASE_SECONDS, PREVIEW_FADE_SECONDS, REASONING_EFFORTS, Store
+
+
+class CodexDiscovery(unittest.TestCase):
+    def test_standalone_windows_install_with_old_process_path(self):
+        with tempfile.TemporaryDirectory() as local, patch.dict("os.environ", {"LOCALAPPDATA": local}), patch("shutil.which", return_value=None):
+            self.assertIsNone(codex_executable())
+            executable = Path(local) / "Programs/OpenAI/Codex/bin/codex.exe"
+            executable.parent.mkdir(parents=True)
+            executable.touch()
+            self.assertEqual(codex_executable(), str(executable))
 
 
 def png(color, width=1, height=1):
