@@ -6,6 +6,7 @@ from ctypes import wintypes
 from pathlib import Path
 
 from .hotkeys import JOBS, LABELS, check_available, sharex_info, validate_hotkeys
+from .preview import install_preview_link
 from .store import MAX_CAPTURE_BYTES, PREVIEW_FADE_SECONDS, write_json
 
 
@@ -50,6 +51,7 @@ def write_profile(directory, inbox, base, secret, seconds, hotkeys):
         "ApplicationVersion": VERSION, "ShowUploadWarning": False,
         "AutoCheckUpdate": False, "ShowLargeFileSizeWarning": 0, "ShowTray": True,
         "SilentRun": True, "FirstTimeMinimizeToTray": False, "UseCustomScreenshotsPath": True,
+        "BrowserPath": str(directory / "LQA Preview.lnk"),
         "CustomScreenshotsPath": str(inbox), "SaveImageSubFolderPattern": "",
         "SaveImageSubFolderPatternWindow": "", "TrayLeftClickAction": JOBS["region"],
         "TrayMiddleClickAction": "None",
@@ -128,6 +130,7 @@ class Capture:
             raise OSError("未找到 ShareX 便携版，请运行启动脚本完成安装。")
         directory = SHAREX.parent / "ShareX"
         write_profile(directory, self.store.inbox, self.base, self.store.config["secret"], seconds, hotkeys)
+        install_preview_link(directory / "LQA Preview.lnk", self.base)
         logs = directory / "Logs"
         offsets = {path: path.stat().st_size for path in logs.glob("ShareX-Log-*.txt")}
         # In 17.1 -NoHotkeys suppresses only the modal registration warning.

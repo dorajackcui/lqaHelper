@@ -42,6 +42,10 @@ class HotkeySettings(unittest.TestCase):
                                      "RectangleLight": {"Hotkey": 0x70063, "Win": True}})
         app_config = json.loads((self.root / "ApplicationConfig.json").read_text("utf-8"))
         self.assertEqual(app_config["TrayLeftClickAction"], "RectangleLight")
+        self.assertEqual(app_config["BrowserPath"], str(self.root / "LQA Preview.lnk"))
+        settings = app_config["DefaultTaskSettings"]
+        self.assertEqual(settings["AfterUploadJob"], "None")
+        self.assertEqual(settings["GeneralSettings"]["ToastWindowLeftClickAction"], "OpenUrl")
         image = app_config["DefaultTaskSettings"]["ImageSettings"]
         self.assertEqual(image["ImageFormat"], "PNG")
         self.assertTrue(image["ImageAutoUseJPEG"])

@@ -1,6 +1,6 @@
 import { toast } from "sonner";
 
-export async function api(path, body, { keepalive = false } = {}) {
+export async function api(path, body, { keepalive = false, signal } = {}) {
   const upload = body instanceof FormData;
   const options = body === undefined ? {} : {
     method: "POST",
@@ -8,7 +8,7 @@ export async function api(path, body, { keepalive = false } = {}) {
     body: upload ? body : JSON.stringify(body),
     keepalive,
   };
-  const response = await fetch(path, options);
+  const response = await fetch(path, { ...options, signal });
   const data = await response.json();
   if (!response.ok) throw Object.assign(new Error(data.error || "请求失败。"), { status: response.status });
   return data;

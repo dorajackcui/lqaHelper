@@ -45,6 +45,34 @@ export function EditorHost({ refresh }) {
   }, [switchTo]);
   const finished = useCallback(shotId => { if (current.current === shotId) switchTo(null); }, [switchTo]);
   useEffect(() => {
+    const controller = new AbortController(), { signal } = controller;
+    const title = location.port === "47628" ? "LQA Helper" : `LQA Helper (${location.port})`;
+    document.title = title;
+    let resetTitle;
+    async function listen() {
+      while (!signal.aborted) {
+        try {
+          const click = await api("/api/preview/next", {}, { signal });
+          if (!click) continue;
+          const { claimed } = await api("/api/preview/claim", { sequence: click.sequence }, { signal });
+          if (!claimed || signal.aborted) continue;
+          // The native click relay uses this title to foreground the exact browser tab.
+          document.title = "LQA Helper - " + click.shot.slice(0, 8);
+          clearTimeout(resetTitle);
+          resetTitle = setTimeout(() => { document.title = title; }, 5000);
+          request(click.shot);
+          window.focus();
+        } catch {
+          if (!signal.aborted) await new Promise(resolve => setTimeout(resolve, 1000));
+        }
+      }
+    }
+    // Keep one listener even if older versions have left several workbench tabs open.
+    if (navigator.locks) navigator.locks.request("lqa-preview", { signal }, listen).catch(() => {});
+    else listen();
+    return () => { controller.abort(); clearTimeout(resetTitle); document.title = title; };
+  }, [request]);
+  useEffect(() => {
     const onHash = () => request(fromHash());
     const beforeUnload = e => { if (isDirty.current()) { e.preventDefault(); e.returnValue = ""; } };
     window.addEventListener("hashchange", onHash); window.addEventListener("beforeunload", beforeUnload);

@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 from lqa.agent import Agent, HIDDEN
 from lqa.capture import Capture
 from lqa.hotkeys import KEYS
+from lqa.preview import PreviewRequests
 from lqa.store import MAX_CAPTURE_BYTES, REASONING_EFFORTS, Conflict, Store, decode64
 from vendor.formdata.multipart import MultipartError, MultipartSegment, PushMultipartParser
 
@@ -131,6 +132,10 @@ class WorkspaceServer(ThreadingHTTPServer):
     if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
         allow_reuse_address = False
 
+    def __init__(self, *args, **kwargs):
+        self.previews = PreviewRequests()
+        super().__init__(*args, **kwargs)
+
     def server_bind(self):
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
@@ -237,6 +242,17 @@ class Handler(BaseHTTPRequestHandler):
             form = json.loads(self.body(68 * 1024 * 1024) or b"{}")
             if not isinstance(form, dict):
                 raise ValueError("工作台请求需要 JSON 对象。")
+            if path == "/api/preview/next":
+                return self.reply(srv.previews.next())
+            if path == "/api/preview/claim":
+                return self.reply({"claimed": srv.previews.claim(form["sequence"])})
+            if path == "/api/preview/launch":
+                return self.reply({"shot": srv.previews.unclaimed(1.5 if form.get("wokeTab") else 0)})
+            if path == "/api/preview/open":
+                with store.lock:
+                    if form["id"] not in store.shots:
+                        return self.reply({"error": "截图已删除或不存在。"}, status=404)
+                return self.reply({"action": srv.previews.open(form["id"])})
             if path == "/api/project":
                 key = store.save_project(form)
                 capture.start()
