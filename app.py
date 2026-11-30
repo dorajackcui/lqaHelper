@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from lqa.agent import Agent, HIDDEN
+from lqa.agent import Agent, HIDDEN, review_error_hint
 from lqa.capture import Capture
 from lqa.hotkeys import KEYS
 from lqa.preview import PreviewRequests
@@ -28,6 +28,12 @@ FILES = {"/": ("index.html", "text/html; charset=utf-8"),
          "/app.js": ("app.js", "text/javascript; charset=utf-8"),
          "/style.css": ("style.css", "text/css; charset=utf-8"),
          "/ui/inter-latin.woff2": ("ui/inter-latin.woff2", "font/woff2")}
+
+
+def shot_view(shot):
+    if shot["status"] == "error":
+        return dict(shot, errorHint=review_error_hint(shot.get("error", "")))
+    return shot
 
 
 def choose_folder():
@@ -189,7 +195,7 @@ class Handler(BaseHTTPRequestHandler):
                     cfg = store.config
                     shots = sorted((s for s in store.shots.values() if s["project"] == cfg["active"]),
                                    key=lambda s: s["created"], reverse=True)
-                    return self.reply(dict(projects=cfg["projects"], active=cfg["active"], shots=shots,
+                    return self.reply(dict(projects=cfg["projects"], active=cfg["active"], shots=[shot_view(s) for s in shots],
                                            seconds=cfg["seconds"], hotkeys=cfg["hotkeys"],
                                            connected=cfg["agent"], agent=agent.status,
                                            reasoningEffort=cfg["reasoningEffort"], reasoningEfforts=REASONING_EFFORTS,
@@ -199,7 +205,7 @@ class Handler(BaseHTTPRequestHandler):
             if len(parts) == 3 and parts[:2] == ["api", "shot"]:
                 with store.lock:
                     shot = store.shots[parts[2]]
-                    return self.reply(dict(shot=shot, project=store.project(shot["project"])["name"]))
+                    return self.reply(dict(shot=shot_view(shot), project=store.project(shot["project"])["name"]))
             if len(parts) == 3 and parts[0] == "image" and parts[2] in ("original", "marked"):
                 with store.lock:
                     shot = store.shots.get(parts[1])

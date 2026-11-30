@@ -3,6 +3,7 @@ import csv
 import io
 import json
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -15,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
-from app import Handler, WorkspaceServer, csv_report, save_project_upload
+from app import Handler, WorkspaceServer, csv_report, save_project_upload, shot_view
 from lqa.capture import Capture
 from lqa.agent import Agent, analyze, codex_executable, run_review_cli, validate_report
 from lqa.store import Conflict, EDITOR_LEASE_SECONDS, PREVIEW_FADE_SECONDS, REASONING_EFFORTS, Store
@@ -29,6 +30,32 @@ class CodexDiscovery(unittest.TestCase):
             executable.parent.mkdir(parents=True)
             executable.touch()
             self.assertEqual(codex_executable(), str(executable))
+
+
+class ReviewDiagnostics(unittest.TestCase):
+    def test_archived_failures_show_a_hint_without_changing_the_original(self):
+        for raw, hint in (
+            ("TypeError: Failed to fetch", "未收到完整响应"),
+            ("Failed to fetc", "未收到完整响应"),
+            ("fetch failed: HTTP Error 401", "身份验证"),
+            ("error sending request: HTTP/1.1 403", "访问权限"),
+            ("HTTP 429: insufficient_quota", "额度已用尽"),
+            ("unexpected status 429 Too Many Requests", "限制了本次请求"),
+            ("fetch failed: HTTP/1.1 503 Service Unavailable", "HTTP 503"),
+            ("fetch failed: getaddrinfo ENOTFOUND", "DNS"),
+            ("Codex 退出码 1。", "没有返回具体失败原因"),
+            ("无法读取本机文件 429.png", ""),
+        ):
+            with self.subTest(raw=raw):
+                shot = {"status": "error", "error": raw}
+                view = shot_view(shot)
+                if hint:
+                    self.assertIn(hint, view["errorHint"])
+                else:
+                    self.assertEqual(view["errorHint"], "")
+                self.assertEqual(view["error"], raw)
+                self.assertNotIn("errorHint", shot)
+        self.assertNotIn("errorHint", shot_view({"status": "queued", "error": ""}))
 
 
 def png(color, width=1, height=1):
@@ -267,6 +294,29 @@ class Workflow(unittest.TestCase):
         normal = "import sys, time; time.sleep(.7); sys.stderr.buffer.write(sys.stdin.buffer.read())"
         result = run_review_cli([sys.executable, "-c", normal], input=b"next", cwd=self.root, current=lambda: True)
         self.assertEqual((result.returncode, result.stderr), (0, b"next"))
+
+    def test_bare_fetch_failure_survives_archiving_and_retry(self):
+        key = self.store.add(self.image, "menu.png", self.proj)
+        shot, project = self.claim_after_preview()
+        stderr = b'{"note":"test prompt"}\nFailed to fetch\nWarning: no last agent message\n'
+        failed = subprocess.CompletedProcess([], 1, stderr=stderr)
+        with patch("lqa.agent.run_review_cli", return_value=failed), self.assertRaises(RuntimeError) as error:
+            analyze("codex", shot, project, self.store.folder(shot))
+        self.store.complete(key, shot["revision"], error=str(error.exception))
+        reopened = Store(self.root)
+        archived = reopened.shots[key]
+        self.assertEqual(archived["error"], "Codex 退出码 1。Failed to fetch")
+        self.assertIn("远端服务", shot_view(archived)["errorHint"])
+        reopened.retry(key)
+        self.assertNotIn("errorHint", shot_view(reopened.shots[key]))
+
+    def test_local_analysis_timeout_explains_why_the_cli_stopped(self):
+        self.store.add(self.image, "menu.png", self.proj)
+        shot, project = self.claim_after_preview()
+        timeout = subprocess.TimeoutExpired(["codex", "private-path"], 240)
+        with patch("lqa.agent.run_review_cli", side_effect=timeout), self.assertRaisesRegex(RuntimeError, "4 分钟") as error:
+            analyze("codex", shot, project, self.store.folder(shot))
+        self.assertNotIn("private-path", str(error.exception))
 
     def test_full_reference_and_image_are_given_to_cli(self):
         raw = ("id,source,target\n" + "\n".join(f"line{i},Start,开始" for i in range(2500))).encode()

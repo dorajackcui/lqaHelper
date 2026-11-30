@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -14,6 +15,44 @@ from .store import DEFAULT_REASONING_EFFORT, read_json
 ASSETS = Path(__file__).resolve().parent.parent / "resources"
 SCHEMA = ASSETS / "report.schema.json"
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+REVIEW_TIMEOUT = 240
+
+
+def review_error_hint(detail):
+    """Explain a saved CLI diagnostic without changing the archived evidence."""
+    if not isinstance(detail, str):
+        return ""
+    message = detail.lower()
+    status = re.search(r"\b(?:http(?:/[\d.]+)?(?:\s+error)?|status(?:\s+code)?)\s*[:=]?\s*([45]\d\d)\b"
+                       r"|\b([45]\d\d)\s+(?:unauthorized|forbidden|too many requests|bad gateway|service unavailable|gateway timeout)\b", message)
+    code = (status[1] or status[2]) if status else None
+    if code == "401" or "invalid_api_key" in message or "token_expired" in message:
+        return "Codex 服务拒绝了本次身份验证。请重新登录 Codex CLI，然后点击「重新分析」。"
+    if code == "403":
+        return "Codex 服务拒绝访问。请检查当前账号的模型访问权限，然后点击「重新分析」。"
+    if "insufficient_quota" in message or "usage_limit_reached" in message:
+        return "Codex 服务报告可用额度已用尽。请检查账号额度，恢复后点击「重新分析」。"
+    if code == "429" or "rate_limit_exceeded" in message:
+        return "Codex 服务限制了本次请求。请查看原始信息中的限额或等待时间，稍后点击「重新分析」。"
+    if code and code.startswith("5"):
+        return f"Codex 分析请求收到了 HTTP {code}。请稍后点击「重新分析」，如果持续出现，请检查代理或服务状态。"
+    if any(term in message for term in ("failed to lookup address", "getaddrinfo", "dns error", "name resolution", "enotfound", "eai_again")):
+        return "Codex CLI 无法解析服务地址。请检查这台电脑的 DNS 或代理设置，恢复后点击「重新分析」。"
+    if re.search(r"failed to fetc(?:h)?\b|fetch failed|networkerror|network error|error sending request|"
+                 r"connection (?:refused|reset)|econnreset|econnrefused|etimedout|stream disconnected|timed? out", message):
+        return "Codex CLI 请求远端服务时未收到完整响应。截图已归档，请检查这台电脑的网络和代理，然后点击「重新分析」。"
+    if not message.strip() or re.fullmatch(r"codex 退出码 -?\d+。?", message.strip()):
+        return "Codex CLI 没有返回具体失败原因。截图已归档，可以点击「重新分析」重试。"
+    return ""
+
+
+def review_failure_detail(stderr):
+    # CLI stderr can also echo the user's prompt. Keep only an actual diagnostic line.
+    diagnostic = re.compile(r"^(?:\d{4}-\d\d-\d\d\S*\s+)?(?:\[?(?:error|fatal)\b|"
+                            r"(?:\w*error|caused by):|failed to fetc(?:h)?\b|fetch failed\b|"
+                            r"unexpected status\b|http(?:/[\d.]+)?\s+[45]\d\d\b)", re.I)
+    lines = re.sub(r"\x1b\[[0-9;]*m", "", stderr.decode("utf-8", "replace")).splitlines()
+    return next((line.strip()[:260] for line in reversed(lines) if diagnostic.match(line.strip())), "")
 
 
 def codex_executable():
@@ -65,7 +104,7 @@ def run_review_cli(args, *, input, cwd, current):
         return None
     with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                           cwd=cwd, creationflags=HIDDEN) as process:
-        deadline = time.monotonic() + 240
+        deadline = time.monotonic() + REVIEW_TIMEOUT
         try:
             while current():
                 try:
@@ -74,7 +113,7 @@ def run_review_cli(args, *, input, cwd, current):
                 except subprocess.TimeoutExpired:
                     input = None  # communicate resumes reading the same pipes on the next call.
                     if time.monotonic() >= deadline:
-                        raise subprocess.TimeoutExpired(args, 240)
+                        raise subprocess.TimeoutExpired(args, REVIEW_TIMEOUT)
         finally:
             if process.poll() is None:
                 process.kill()
@@ -114,13 +153,14 @@ def analyze(exe, shot, project, folder, current=lambda: True):
             if local.stat().st_size <= 24000:
                 context["reference"]["text"] = local.read_text(encoding="utf-8")
         prompt = (ASSETS / "review.txt").read_text(encoding="utf-8") + "\n" + json.dumps(context, ensure_ascii=False)
-        result = run_review_cli(args + ["-"], input=prompt.encode("utf-8"), cwd=work, current=current)
+        try:
+            result = run_review_cli(args + ["-"], input=prompt.encode("utf-8"), cwd=work, current=current)
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(f"Codex 在 {REVIEW_TIMEOUT // 60} 分钟内没有完成分析。截图已归档，可以点击「重新分析」。") from exc
         if result is None:
             return None
         if result.returncode:
-            lines = result.stderr.decode("utf-8", "replace").splitlines()
-            detail = next((l for l in reversed(lines) if "error" in l.lower()), "")
-            raise RuntimeError(f"Codex 退出码 {result.returncode}。" + detail[:260])
+            raise RuntimeError(f"Codex 退出码 {result.returncode}。" + review_failure_detail(result.stderr))
         return validate_report(read_json(work / "result.json"))
 
 

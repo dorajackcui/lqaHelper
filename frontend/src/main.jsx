@@ -19,7 +19,13 @@ function Workspace() {
   const seq = useRef(0), signature = useRef(""), fileInput = useRef(null), entryCache = useRef(null);
   const refresh = useCallback(async () => {
     const number = ++seq.current;
-    const next = await api("/api/state");
+    let next;
+    try { next = await api("/api/state"); }
+    catch (error) {
+      if (number !== seq.current) return;
+      setLoadError(error);
+      throw error;
+    }
     if (number !== seq.current) return;
     const value = JSON.stringify(next);
     if (signature.current !== value) { signature.current = value; setState(next); }
@@ -27,8 +33,14 @@ function Workspace() {
   }, []);
   useEffect(() => {
     if (exited) return;
-    const update = () => { if (!document.hidden) refresh().catch(setLoadError); };
-    refresh().catch(setLoadError);
+    let polling = false;
+    const poll = () => {
+      if (polling) return;
+      polling = true;
+      refresh().catch(() => {}).finally(() => { polling = false; });
+    };
+    const update = () => { if (!document.hidden) poll(); };
+    poll();
     const timer = setInterval(update, 2200);
     document.addEventListener("visibilitychange", update);
     return () => { clearInterval(timer); document.removeEventListener("visibilitychange", update); };
@@ -46,6 +58,7 @@ function Workspace() {
   }
   if (exited) return <main className="welcome"><h1>工作台已退出</h1><p>双击 Start.cmd 可重新打开。排队的截图会在下次启动时继续处理。</p></main>;
   const project = state?.projects.find(p => p.id === state.active);
+  const agentStatus = loadError ? "unknown" : state?.agent;
   const all = state?.shots.filter(s => s.status === "done").flatMap(shot => shot.issues.map((issue, index) => ({ shot, issue, index }))) || [];
   const common = { project, all, refresh, showResolved, toggleResolved: () => setShowResolved(v => !v) };
   const closePanel = () => setPanel(null);
@@ -59,13 +72,13 @@ function Workspace() {
             onClick={() => api("/api/activate", { id: p.id }).then(refresh).catch(reportError)}><Icon /><span className="truncate">{p.name}</span></Button>;
         })}</nav></div>
       <div className="side-bottom"><Separator /><Button className="side-action" variant="ghost" id="settings-open" aria-label="截屏设置" title="截屏设置" disabled={!state} onClick={() => setPanel("capture")}><SlidersHorizontal /><span className="side-caption">截屏设置</span></Button>
-        <Button className="side-action" variant="ghost" id="agent-open" title="Codex 设置" disabled={!state} onClick={() => setPanel("agent")}><Terminal />Codex <small id="agent-status" data-state={state?.agent}>{agentLabels[state?.agent] || "读取中"}</small></Button></div>
+        <Button className="side-action" variant="ghost" id="agent-open" title="Codex 设置" disabled={!state} onClick={() => setPanel("agent")}><Terminal />Codex <small id="agent-status" data-state={agentStatus}>{agentLabels[agentStatus] || "读取中"}</small></Button></div>
     </aside>
     <main id="work-area" tabIndex={-1}><header className="topbar"><div className="work-frame">
       <Button variant="ghost" size="sm" id="key-hint" disabled={!state} title="更改截屏快捷键" onClick={() => setPanel("capture")}><Keyboard />截屏快捷键 <span id="window-keys"><Keycaps value={state?.hotkeys?.window} /></span></Button></div></header>
       <div className="work-frame content">
-        {(loadError || state?.warnings.length > 0 || state?.captureError) && <Alert variant="destructive" id="warnings"><TriangleAlert /><AlertDescription>{[loadError?.message, ...(state?.warnings || []), state?.captureError].filter(Boolean).join("　")}</AlertDescription></Alert>}
-        {!state && <p className="hint flex items-center gap-2" role="status"><LoaderCircle className="size-4 animate-spin" />正在读取工作台…</p>}
+        {(loadError || state?.warnings.length > 0 || state?.captureError) && <Alert variant="destructive" id="warnings"><TriangleAlert /><AlertDescription>{loadError ? loadError.message : [...(state?.warnings || []), state?.captureError].filter(Boolean).join("　")}</AlertDescription></Alert>}
+        {!state && !loadError && <p className="hint flex items-center gap-2" role="status"><LoaderCircle className="size-4 animate-spin" />正在读取工作台…</p>}
         {state && !project && <section id="welcome"><EmptyState icon={Camera} title="开始一个 LQA 项目" action={<Button id="first-project" onClick={() => setPanel("new")}><Plus />新建项目</Button>}>选好项目目录和参考文本。测试时按快捷键截图，Codex 会在后台整理问题。</EmptyState></section>}
         {project && <section id="workspace">
           <div className="project-header"><div className="project-heading"><h1 id="project-title">{project.name}</h1>{project.description && <p id="project-desc">{project.description}</p>}</div>
@@ -86,7 +99,7 @@ function Workspace() {
     <input ref={fileInput} id="import-input" type="file" accept="image/png" multiple hidden onChange={importFiles} />
     {["new","edit"].includes(panel) && <ProjectForm key={panel + (panel === "edit" ? project?.id : "")} project={panel === "edit" ? project : null} close={closePanel} refresh={refresh} />}
     {panel === "capture" && <CaptureSettings state={state} close={closePanel} refresh={refresh} onQuit={() => setExited(true)} />}
-    {panel === "agent" && <AgentSettings state={state} close={closePanel} refresh={refresh} />}
+    {panel === "agent" && <AgentSettings state={state} status={agentStatus} close={closePanel} refresh={refresh} />}
     <EditorHost refresh={refresh} />
   </>;
 }

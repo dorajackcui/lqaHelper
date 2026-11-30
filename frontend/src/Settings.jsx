@@ -121,24 +121,26 @@ export function CaptureSettings({ state, close, refresh, onQuit }) {
   </Panel>;
 }
 
-export const agentLabels = { checking: "检查中", disconnected: "未连接", ready: "已连接", signed_out: "等待登录", missing: "未找到 CLI", unavailable: "暂不可用" };
-const agentText = { ready: "Codex 已连接，截图会自动分析。", signed_out: "正在等待 Codex 登录。完成登录后，队列会自动继续。",
+export const agentLabels = { checking: "检查中", disconnected: "未连接", ready: "已登录", signed_out: "等待登录", missing: "未找到 CLI", unavailable: "暂不可用", unknown: "状态未知" };
+const agentText = { ready: "已确认本机 Codex CLI 已登录。每次分析的结果见截图卡片，失败时可展开「查看失败原因」。", signed_out: "正在等待 Codex 登录。完成登录后，队列会自动继续。",
+  unknown: "暂时读不到工作台状态，无法确认 Codex 当前是否已登录。连接恢复后会自动更新。",
   missing: "本机未找到 Codex CLI。", unavailable: "暂时无法读取 Codex 登录状态。", disconnected: "连接本机 Codex 后，已保存的截图会按顺序分析。" };
-export function AgentSettings({ state, close, refresh }) {
+export function AgentSettings({ state, status, close, refresh }) {
   const [busy, setBusy] = useState(false);
+  const disabled = busy || status === "unknown";
   async function action(path, body, message) {
     setBusy(true);
     try { await api(path, body); await refresh(); if (message) toast.success(message); }
     catch (err) { reportError(err); } finally { setBusy(false); }
   }
   return <Panel id="agent-dialog" title="Codex 设置" close={close} busy={busy}>
-    <div className="form-stack"><div><p id="agent-detail">{agentText[state.agent] || "正在检查本机 Codex。"}</p><p className="hint mt-2">连接后，排队的截图、标注和项目参考文本将交给 Codex 分析。</p></div>
-      <div className="field"><Label htmlFor="reasoning-effort">推理强度 <small>GPT-6.2 Sol</small></Label><NativeSelect id="reasoning-effort" disabled={busy} value={state.reasoningEffort} aria-describedby="effort-hint"
+    <div className="form-stack"><div><p id="agent-detail">{agentText[status] || "正在检查本机 Codex。"}</p><p className="hint mt-2">连接后，排队的截图、标注和项目参考文本将交给 Codex 分析。</p></div>
+      <div className="field"><Label htmlFor="reasoning-effort">推理强度 <small>GPT-6.2 Sol</small></Label><NativeSelect id="reasoning-effort" disabled={disabled} value={state.reasoningEffort} aria-describedby="effort-hint"
         onChange={e => action("/api/reasoning-effort", { reasoningEffort: e.target.value }, "推理强度已保存")}>{Object.entries(state.reasoningEfforts || {}).map(([value,label]) =>
           <NativeSelectOption key={value} value={value}>{label}</NativeSelectOption>)}</NativeSelect>
         <p className="hint" id="effort-hint">自动保存。所有项目从下一次截图分析开始使用所选强度。</p></div>
-      <DialogFooter>{(!state.connected || state.agent === "missing") && <Button asChild variant="link" className="mr-auto"><a href="https://developers.openai.com/codex/cli/#install-codex" target="_blank" rel="noreferrer">首次使用？安装 Codex CLI</a></Button>}
-        {state.connected && <Button id="disconnect" variant="outline" disabled={busy} onClick={() => action("/api/disconnect", {})}>暂停后台分析</Button>}
-        {state.agent !== "ready" && <Button id="connect" disabled={busy} onClick={() => action("/api/connect", {})}>{state.agent === "signed_out" ? "打开登录" : "连接 Codex"}</Button>}</DialogFooter>
+      <DialogFooter>{(!state.connected || status === "missing") && <Button asChild variant="link" className="mr-auto"><a href="https://developers.openai.com/codex/cli/#install-codex" target="_blank" rel="noreferrer">首次使用？安装 Codex CLI</a></Button>}
+        {state.connected && <Button id="disconnect" variant="outline" disabled={disabled} onClick={() => action("/api/disconnect", {})}>暂停后台分析</Button>}
+        {status !== "ready" && status !== "unknown" && <Button id="connect" disabled={disabled} onClick={() => action("/api/connect", {})}>{status === "signed_out" ? "打开登录" : "连接 Codex"}</Button>}</DialogFooter>
     </div></Panel>;
 }

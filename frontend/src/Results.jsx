@@ -24,7 +24,8 @@ export function Shots({ state, refresh }) {
     </button></CardContent>
     {["done", "error"].includes(shot.status) && <Accordion type="single" collapsible className="shot-review"><AccordionItem value="report">
       <AccordionTrigger>{shot.status === "error" ? "查看失败原因" : "分析详情"}</AccordionTrigger><AccordionContent>
-        <p className="whitespace-pre-wrap">{shot.error || shot.summary}</p>
+        <p className="whitespace-pre-wrap">{shot.errorHint || shot.error || shot.summary}</p>
+        {shot.errorHint && shot.error && <p className="hint mt-2 whitespace-pre-wrap break-words">原始信息　{shot.error}</p>}
         {shot.reasoningEffort && <p className="hint mt-2">推理强度 · {state.reasoningEfforts?.[shot.reasoningEffort] || shot.reasoningEffort}</p>}
         <Button type="button" size="sm" variant="outline" className="mt-3" data-retry={shot.id} onClick={() => api("/api/retry", { id: shot.id }).then(refresh).catch(reportError)}>重新分析</Button>
       </AccordionContent></AccordionItem></Accordion>}
