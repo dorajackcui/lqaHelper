@@ -18,6 +18,8 @@ from urllib.parse import parse_qs, urlsplit
 from lqa.agent import Agent, HIDDEN, codex_executable, review_error_hint
 from lqa.models import model_options
 from lqa.capture import Capture
+from lqa.codex_runtime import RUNTIME_BYTES, installed_codex
+from lqa.gateway import gateway_credentials, gateway_models
 from lqa.hotkeys import KEYS
 from lqa.preview import PreviewRequests
 from lqa.store import MAX_CAPTURE_BYTES, REASONING_EFFORTS, Conflict, Store, decode64
@@ -196,8 +198,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(store.related_entries(query["project"][0]))
             if path == "/api/state":
                 capture_ready = capture.ready
+                runtime_ready = installed_codex(store.root) is not None
                 with store.lock:
                     cfg = store.config
+                    gateway = cfg.get("customGateway", {})
                     shots = sorted((s for s in store.shots.values() if s["project"] == cfg["active"]),
                                    key=lambda s: s["created"], reverse=True)
                     return self.reply(dict(projects=cfg["projects"], active=cfg["active"], shots=[shot_view(s) for s in shots],
@@ -205,6 +209,9 @@ class Handler(BaseHTTPRequestHandler):
                                            connected=cfg["agent"], agent=agent.status,
                                            modelProvider=cfg["modelProvider"], analysisModel=cfg["analysisModel"],
                                            reasoningEffort=cfg["reasoningEffort"], reasoningEfforts=REASONING_EFFORTS,
+                                           customGateway=dict(baseUrl=gateway.get("baseUrl", ""), hasKey=bool(gateway.get("key")),
+                                                              model=gateway.get("model", ""), effort=gateway.get("effort", ""),
+                                                              runtimeReady=runtime_ready, downloadBytes=RUNTIME_BYTES),
                                            capture=capture_ready, captureError=capture.error,
                                            warnings=store.load_errors + store.inbox_errors))
             parts = path.strip("/").split("/")
@@ -254,6 +261,9 @@ class Handler(BaseHTTPRequestHandler):
             form = json.loads(self.body(68 * 1024 * 1024) or b"{}")
             if not isinstance(form, dict):
                 raise ValueError("工作台请求需要 JSON 对象。")
+            if path == "/api/gateway/models":
+                credentials = gateway_credentials(form, store.config.get("customGateway", {}))
+                return self.reply({"models": gateway_models(*credentials)})
             if path == "/api/preview/next":
                 return self.reply(srv.previews.next())
             if path == "/api/preview/claim":
@@ -301,11 +311,12 @@ class Handler(BaseHTTPRequestHandler):
                 store.set_reasoning_effort(form.get("reasoningEffort"))
             elif path == "/api/analysis-model":
                 agent.select_model(form.get("modelProvider"), form.get("analysisModel"), form.get("reasoningEffort"))
+            elif path == "/api/gateway/connect":
+                agent.connect_gateway(form)
             elif path == "/api/connect":
                 agent.connect()
             elif path == "/api/disconnect":
-                store.save_config(agent=False)
-                agent.wake.set()
+                agent.disconnect()
             elif path == "/api/folder-picker":
                 return self.reply({"folder": choose_folder()})
             elif path == "/api/open-folder":

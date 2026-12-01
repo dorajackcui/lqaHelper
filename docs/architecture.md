@@ -8,6 +8,7 @@
 | [`lqa/capture.py`](../lqa/capture.py)、[`lqa/hotkeys.py`](../lqa/hotkeys.py)、[`lqa/preview.py`](../lqa/preview.py) | ShareX 配置与运行、快捷键注册和预览点击交接 |
 | [`lqa/store.py`](../lqa/store.py) | 项目与截图归档、收件箱恢复、标注版本和分析队列 |
 | [`lqa/agent.py`](../lqa/agent.py)、[`lqa/models.py`](../lqa/models.py)、[`resources/`](../resources/) | 读取本机 Codex 提供方和模型目录，调用 CLI 按报告 schema 返回截图分析 |
+| [`lqa/gateway.py`](../lqa/gateway.py)、[`lqa/codex_runtime.py`](../lqa/codex_runtime.py) | 拉取自定义网关模型、使用 DPAPI 保存 Key、按需安装固定版本的官方 Codex CLI |
 | [`lqa/excel.py`](../lqa/excel.py)、[`lqa/strings.py`](../lqa/strings.py) | Excel 行索引、语言包检索以及问题与词条的核实关联 |
 | [`frontend/src/`](../frontend/src/) | 工作台界面、项目设置、截图编辑器以及问题与相关条目视图 |
 
@@ -19,6 +20,8 @@
 4. 问题保存在截图归档中。词条视图对照项目语言包核实关联，按 Key 和中文原文汇总同一条目的问题与来源行。
 
 旧版 CLI 拒绝目录中的 `max` 或 `ultra` 时，工作台根据错误中列出的级别生成临时兼容目录。所选推理强度受支持时，以原模型、提供方和强度重试该次分析。临时副本随调用结束清理。
+
+自定义网关使用 `.lqa/cache/codex/` 中的固定版本运行时。首次测试通过后，工作台在 `library.json` 中保存 Base URL、模型、强度和 DPAPI 加密后的 Key。每次调用有独立的临时 Codex 配置，Key 通过进程环境交给网关，截图记录保存本次模型设置。
 
 ## 本地数据
 

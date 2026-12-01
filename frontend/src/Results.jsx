@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { api, displayTime, openShot, reportError } from "./api";
 import { EmptyState, Keycaps } from "./Common";
+import { MANAGED_PROVIDER } from "./GatewaySettings";
 
 const statuses = { queued: "排队中", running: "分析中", done: "已分析", error: "分析失败" };
 const severity = { critical: "严重", major: "主要", minor: "次要" };
@@ -26,7 +27,8 @@ export function Shots({ state, refresh }) {
       <AccordionTrigger>{shot.status === "error" ? "查看失败原因" : "分析详情"}</AccordionTrigger><AccordionContent>
         <p className="whitespace-pre-wrap">{shot.errorHint || shot.error || shot.summary}</p>
         {shot.errorHint && shot.error && <p className="hint mt-2 whitespace-pre-wrap break-words">原始信息　{shot.error}</p>}
-        {shot.analysisModel !== undefined && <p className="hint mt-2">模型 · {shot.analysisModel || "跟随 Codex 默认模型"}{shot.modelProvider && "　提供方 · " + shot.modelProvider}</p>}
+        {shot.analysisModel !== undefined && <p className="hint mt-2">模型 · {shot.analysisModel || "跟随 Codex 默认模型"}{shot.modelProvider && "　提供方 · " + (shot.modelProvider === MANAGED_PROVIDER ? "自定义网关" : shot.modelProvider)}</p>}
+        {shot.modelProvider === MANAGED_PROVIDER && !shot.reasoningEffort && <p className="hint mt-2">推理强度 · 跟随模型默认</p>}
         {shot.reasoningEffort && <p className="hint mt-2">推理强度 · {state.reasoningEfforts?.[shot.reasoningEffort] || shot.reasoningEffort}</p>}
         <Button type="button" size="sm" variant="outline" className="mt-3" data-retry={shot.id} onClick={() => api("/api/retry", { id: shot.id }).then(refresh).catch(reportError)}>重新分析</Button>
       </AccordionContent></AccordionItem></Accordion>}

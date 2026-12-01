@@ -73,6 +73,7 @@ HotkeysConfig.json
 *.jpeg
 *.webp
 !/docs/assets/workbench.png
+!/resources/gateway-test.png
 !/tests/fixtures/capture.jpg
 !/tests/fixtures/glossary.xls
 !/tests/fixtures/glossary.xlsx

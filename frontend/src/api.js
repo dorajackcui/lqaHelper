@@ -1,6 +1,7 @@
 import { toast } from "sonner";
 
 const operations = {
+  "/api/gateway/models": "拉取网关模型", "/api/gateway/connect": "测试并启用自定义网关",
   "/api/codex-models": "读取本机模型目录", "/api/analysis-model": "保存模型选择",
   "/api/state": "读取工作台状态", "/api/connect": "连接 Codex", "/api/disconnect": "暂停后台分析",
   "/api/activate": "切换项目", "/api/folder-picker": "选择归档目录", "/api/open-folder": "打开项目目录",

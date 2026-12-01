@@ -9,6 +9,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { CloseButton } from "./Common";
+import { GatewaySettings, MANAGED_PROVIDER } from "./GatewaySettings";
 import { api, reportError } from "./api";
 
 function Panel({ id, title, close, busy, onEscape, children }) {
@@ -121,7 +122,7 @@ export function CaptureSettings({ state, close, refresh, onQuit }) {
   </Panel>;
 }
 
-export const agentLabels = { checking: "检查中", disconnected: "未连接", ready: "已登录", gateway: "已选网关", route_missing: "路由已移除", route_key_missing: "缺少网关凭据", route_unavailable: "配置不可读", catalog_incompatible: "配置不兼容", signed_out: "等待登录", missing: "未找到 CLI", unavailable: "暂不可用", unknown: "状态未知" };
+export const agentLabels = { checking: "检查中", disconnected: "未连接", ready: "已登录", gateway: "已选网关", runtime_missing: "运行时待准备", route_missing: "路由已移除", route_key_missing: "缺少网关凭据", route_unavailable: "配置不可读", catalog_incompatible: "配置不兼容", signed_out: "等待登录", missing: "未找到 CLI", unavailable: "暂不可用", unknown: "状态未知" };
 const modelGroup = id => id.includes("/") ? id.split("/")[0] : "";
 const agentText = { ready: "已确认本机 Codex CLI 已登录。每次分析的结果见截图卡片，失败时可展开「查看失败原因」。", signed_out: "正在等待 Codex 登录。完成登录后，队列会自动继续。",
   gateway: "截图分析将使用所选网关和它在本机 Codex 中配置的凭据。", route_missing: "本机 Codex 已移除所选提供方。请重新选择并保存模型，队列会继续处理。",
@@ -137,6 +138,7 @@ export function AgentSettings({ state, status, close, refresh }) {
   const [group, setGroup] = useState(() => modelGroup(state.analysisModel || "") || "*"), [catalog, setCatalog] = useState(null);
   const [catalogError, setCatalogError] = useState(""), [pendingEffort, setPendingEffort] = useState("");
   useEffect(() => {
+    if (provider === MANAGED_PROVIDER) return;
     const controller = new AbortController();
     setCatalog(null); setCatalogError("");
     api("/api/codex-models?provider=" + encodeURIComponent(provider), undefined, { signal: controller.signal })
@@ -161,14 +163,19 @@ export function AgentSettings({ state, status, close, refresh }) {
     try { await api(path, body); await refresh(); if (message) toast.success(message); }
     catch (err) { reportError(err); } finally { setBusy(false); }
   }
+  const custom = provider === MANAGED_PROVIDER;
   return <Panel id="agent-dialog" title="Codex 设置" close={close} busy={busy}>
-    <div className="form-stack"><div><p id="agent-detail">{agentText[status] || "正在检查本机 Codex。"}</p><p className="hint mt-2">连接后，排队的截图、标注和项目参考文本将交给 Codex 分析。</p></div>
-      <div className="field"><Label htmlFor="model-provider">模型提供方</Label><NativeSelect id="model-provider" value={provider} disabled={disabled || !catalog}
+    <div className="form-stack">
+      {!custom && <div><p id="agent-detail">{agentText[status] || "正在检查本机 Codex。"}</p><p className="hint mt-2">连接后，排队的截图、标注和项目参考文本将交给 Codex 分析。</p></div>}
+      <div className="field"><Label htmlFor="model-provider">模型提供方</Label><NativeSelect id="model-provider" value={provider} disabled={disabled}
         onChange={e => { setProvider(e.target.value); setModel(""); setGroup("*"); setPendingEffort(""); }}>
         <NativeSelectOption value="">跟随本机 Codex{catalog?.defaultProvider ? " · " + catalog.defaultProvider : ""}</NativeSelectOption>
-        {provider && !catalog?.providers.some(item => item.id === provider) && <NativeSelectOption value={provider}>{provider}</NativeSelectOption>}
+        <NativeSelectOption value={MANAGED_PROVIDER}>自定义网关</NativeSelectOption>
+        {provider && !custom && !catalog?.providers.some(item => item.id === provider) && <NativeSelectOption value={provider}>{provider}</NativeSelectOption>}
         {catalog?.providers.map(item => <NativeSelectOption key={item.id} value={item.id}>{item.name === item.id ? item.id : item.name + " · " + item.id}</NativeSelectOption>)}
       </NativeSelect></div>
+      {custom ? <GatewaySettings state={state} disabled={disabled} setBusy={setBusy} refresh={refresh}
+        pause={() => action("/api/disconnect", {})} /> : <>
       {groups.some(Boolean) && <div className="field"><Label htmlFor="model-group">模型组</Label><NativeSelect id="model-group" value={activeGroup} disabled={disabled}
         onChange={e => { const next = e.target.value; setGroup(next); if (next !== "*" && (!model || modelGroup(model) !== next)) { setModel(models.find(item => modelGroup(item.id) === next).id); setPendingEffort(""); } }}>
         <NativeSelectOption value="*">全部模型</NativeSelectOption>{groups.map(id => <NativeSelectOption key={id} value={id}>{id || "未分组"}</NativeSelectOption>)}
@@ -187,5 +194,6 @@ export function AgentSettings({ state, status, close, refresh }) {
         {state.connected && <Button id="disconnect" variant="outline" disabled={disabled} onClick={() => action("/api/disconnect", {})}>暂停后台分析</Button>}
         {!["ready","gateway","unknown"].includes(status) && <Button id="connect" disabled={disabled || changed} onClick={() => action("/api/connect", {})}>{status === "signed_out" ? "打开登录" : "连接 Codex"}</Button>}
         {changed && <Button id="save-model" disabled={disabled || !catalog} onClick={async () => { await action("/api/analysis-model", { modelProvider: provider, analysisModel: model, reasoningEffort: effort }, "分析模型已保存"); setPendingEffort(""); }}>保存模型</Button>}</DialogFooter>
+      </>}
     </div></Panel>;
 }
