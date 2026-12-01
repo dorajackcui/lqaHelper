@@ -1,47 +1,16 @@
-import subprocess
 import threading
-import ctypes
 import time
-from ctypes import wintypes
 from pathlib import Path
 
 from .hotkeys import JOBS, LABELS, check_available, sharex_info, validate_hotkeys
 from .preview import install_preview_link
+from .sharex_process import ShareXJob
 from .store import MAX_CAPTURE_BYTES, PREVIEW_FADE_SECONDS, write_json
 
 
 ROOT = Path(__file__).resolve().parent.parent
 SHAREX = ROOT / "vendor" / "ShareX" / "ShareX.exe"
 VERSION = "17.1.0"
-
-
-def tie_to_launcher(process):
-    """Close this private capture engine if Windows closes the launch console."""
-    class BasicLimits(ctypes.Structure):
-        _fields_ = [("process_time", ctypes.c_int64), ("job_time", ctypes.c_int64),
-                    ("flags", wintypes.DWORD), ("working_min", ctypes.c_size_t),
-                    ("working_max", ctypes.c_size_t), ("active", wintypes.DWORD),
-                    ("affinity", ctypes.c_size_t), ("priority", wintypes.DWORD),
-                    ("scheduling", wintypes.DWORD)]
-
-    class Limits(ctypes.Structure):
-        _fields_ = [("basic", BasicLimits), ("io_counters", ctypes.c_uint64 * 6),
-                    ("memory_limits", ctypes.c_size_t * 4)]
-
-    kernel = ctypes.windll.kernel32
-    kernel.CreateJobObjectW.restype = wintypes.HANDLE
-    job = kernel.CreateJobObjectW(None, None)
-    if not job:
-        return None
-    handle = wintypes.HANDLE(job)
-    limits = Limits()
-    # Kill only the engine. Browsers it opens may outlive the launcher.
-    limits.basic.flags = 0x2000 | 0x1000
-    if (kernel.SetInformationJobObject(handle, 9, ctypes.byref(limits), ctypes.sizeof(limits))
-            and kernel.AssignProcessToJobObject(handle, wintypes.HANDLE(int(process._handle)))):
-        return handle
-    kernel.CloseHandle(handle)
-    return None
 
 
 def write_profile(directory, inbox, base, secret, seconds, hotkeys):
@@ -87,11 +56,11 @@ def write_profile(directory, inbox, base, secret, seconds, hotkeys):
     })
 
 
-def verify_registration(process, log_dir, offsets, hotkeys):
+def verify_registration(job, log_dir, offsets, hotkeys):
     # The bundled version logs each RegisterHotKey result before its startup marker.
     deadline = time.monotonic() + 12
     while time.monotonic() < deadline:
-        if process.poll() is not None:
+        if not job.running:
             raise OSError("ShareX 在注册快捷键前已退出。")
         for path in log_dir.glob("ShareX-Log-*.txt"):
             offset = offsets.get(path, 0)
@@ -116,28 +85,30 @@ def verify_registration(process, log_dir, offsets, hotkeys):
 class Capture:
     def __init__(self, store, base, enabled=True):
         self.store, self.base, self.enabled = store, base, enabled
-        self.process = None
         self.job = None
         self.lock = threading.RLock()
         self.error = ""
 
     @property
     def ready(self):
-        return self.process is not None and self.process.poll() is None
+        with self.lock:
+            return self.job is not None and self.job.running
 
     def _launch(self, seconds, hotkeys):
         if not SHAREX.exists():
             raise OSError("未找到 ShareX 便携版，请运行启动脚本完成安装。")
+        if self.job is None:
+            self.job = ShareXJob()
+        self.job.stop()
         directory = SHAREX.parent / "ShareX"
         write_profile(directory, self.store.inbox, self.base, self.store.config["secret"], seconds, hotkeys)
         install_preview_link(directory / "LQA Preview.lnk", self.base)
         logs = directory / "Logs"
         offsets = {path: path.stat().st_size for path in logs.glob("ShareX-Log-*.txt")}
+        # ShareX's own singleton is shared with other installs. Our named job owns the bundled copy.
         # In 17.1 -NoHotkeys suppresses only the modal registration warning.
-        self.process = subprocess.Popen([str(SHAREX), "-portable", "-multi", "-silent", "-NoHotkeys"],
-                                        cwd=SHAREX.parent)
-        self.job = tie_to_launcher(self.process)
-        verify_registration(self.process, logs, offsets, hotkeys)
+        self.job.launch(SHAREX, ["-portable", "-multi", "-silent", "-NoHotkeys"])
+        verify_registration(self.job, logs, offsets, hotkeys)
         self.error = ""
 
     def start(self):
@@ -147,16 +118,14 @@ class Capture:
             try:
                 self._launch(self.store.config["seconds"], self.store.config["hotkeys"])
             except (OSError, ValueError) as exc:
+                self.close()
                 self.error = str(exc)
 
     def close(self):
         with self.lock:
-            if self.ready:
-                self.process.terminate()
-                self.process.wait(timeout=8)
-            if self.job:
-                ctypes.windll.kernel32.CloseHandle(self.job)
-                self.job = None
+            job, self.job = self.job, None
+            if job is not None:
+                job.close()
 
     def set_duration(self, seconds):
         with self.lock:
@@ -176,11 +145,11 @@ class Capture:
             if not self.enabled or not cfg["active"]:
                 self.store.save_config(seconds=seconds, hotkeys=hotkeys)
                 return
-            self.close()
             try:
                 self._launch(seconds, hotkeys)
                 self.store.save_config(seconds=seconds, hotkeys=hotkeys)
             except (OSError, ValueError):
-                self.close()
+                if self.job is not None:
+                    self.job.stop()
                 self.start()
                 raise

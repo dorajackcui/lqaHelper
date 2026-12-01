@@ -194,6 +194,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/related-entries":
                 return self.reply(store.related_entries(query["project"][0]))
             if path == "/api/state":
+                capture_ready = capture.ready
                 with store.lock:
                     cfg = store.config
                     shots = sorted((s for s in store.shots.values() if s["project"] == cfg["active"]),
@@ -203,7 +204,7 @@ class Handler(BaseHTTPRequestHandler):
                                            connected=cfg["agent"], agent=agent.status,
                                            modelProvider=cfg["modelProvider"], analysisModel=cfg["analysisModel"],
                                            reasoningEffort=cfg["reasoningEffort"], reasoningEfforts=REASONING_EFFORTS,
-                                           capture=capture.ready, captureError=capture.error,
+                                           capture=capture_ready, captureError=capture.error,
                                            warnings=store.load_errors + store.inbox_errors))
             parts = path.strip("/").split("/")
             if len(parts) == 3 and parts[:2] == ["api", "shot"]:

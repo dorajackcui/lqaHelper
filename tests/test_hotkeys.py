@@ -1,11 +1,14 @@
 import json
+import sys
 import tempfile
 import unittest
+import uuid
 from pathlib import Path
 from unittest.mock import patch
 
 from lqa.capture import Capture, write_profile
 from lqa.hotkeys import DEFAULT_HOTKEYS, LEGACY_HOTKEYS, sharex_info, validate_hotkeys
+from lqa.sharex_process import ShareXJob
 from lqa.store import MAX_CAPTURE_BYTES, Store, write_json
 
 
@@ -72,3 +75,35 @@ class HotkeySettings(unittest.TestCase):
             self.capture.set_settings(5, selected)
         self.assertEqual([call.args for call in launch.call_args_list], [(5, selected), (3, DEFAULT_HOTKEYS)])
         self.assertEqual(Store(self.root).config["hotkeys"], DEFAULT_HOTKEYS)
+
+    def test_initial_registration_failure_closes_the_bundled_process(self):
+        self.store.save_project({"name": "启动失败"})
+        self.capture.enabled = True
+        with patch("lqa.capture.ShareXJob") as create, patch("lqa.capture.write_profile"), \
+                patch("lqa.capture.install_preview_link"), patch("lqa.capture.SHAREX") as executable, \
+                patch("lqa.capture.verify_registration", side_effect=ValueError("快捷键未注册")):
+            executable.parent = self.root
+            self.capture.start()
+            create.return_value.close.assert_called_once()
+        self.assertFalse(self.capture.ready)
+        self.assertEqual(self.capture.error, "快捷键未注册")
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows job objects")
+    def test_sharex_ownership_is_exclusive_even_between_process_restarts(self):
+        job_name = r"Local\LQAHelper.Test." + uuid.uuid4().hex
+        with patch("lqa.sharex_process.JOB_NAME", job_name):
+            job = ShareXJob()
+            try:
+                job.launch(Path(sys.executable), ["-c", "import time; time.sleep(25)"])
+                self.assertTrue(job.running)
+                with self.assertRaisesRegex(OSError, "另一个 LQA Helper"):
+                    ShareXJob()
+                job.stop()
+                self.assertFalse(job.running)
+                with self.assertRaisesRegex(OSError, "另一个 LQA Helper"):
+                    ShareXJob()
+                job.launch(Path(sys.executable), ["-c", "import time; time.sleep(25)"])
+                self.assertTrue(job.running)
+            finally:
+                job.close()
+            ShareXJob().close()
