@@ -15,7 +15,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from lqa.agent import Agent, HIDDEN, review_error_hint
+from lqa.agent import Agent, HIDDEN, codex_executable, review_error_hint
+from lqa.models import model_options
 from lqa.capture import Capture
 from lqa.hotkeys import KEYS
 from lqa.preview import PreviewRequests
@@ -32,7 +33,7 @@ FILES = {"/": ("index.html", "text/html; charset=utf-8"),
 
 def shot_view(shot):
     if shot["status"] == "error":
-        return dict(shot, errorHint=review_error_hint(shot.get("error", "")))
+        return dict(shot, errorHint=review_error_hint(shot.get("error", ""), shot.get("modelProvider", "")))
     return shot
 
 
@@ -188,6 +189,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply({"app": "lqa-helper"})
             if path == "/api/hotkey-keys":
                 return self.reply(KEYS)
+            if path == "/api/codex-models":
+                return self.reply(model_options(codex_executable(), query.get("provider", [""])[0]))
             if path == "/api/related-entries":
                 return self.reply(store.related_entries(query["project"][0]))
             if path == "/api/state":
@@ -198,6 +201,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(dict(projects=cfg["projects"], active=cfg["active"], shots=[shot_view(s) for s in shots],
                                            seconds=cfg["seconds"], hotkeys=cfg["hotkeys"],
                                            connected=cfg["agent"], agent=agent.status,
+                                           modelProvider=cfg["modelProvider"], analysisModel=cfg["analysisModel"],
                                            reasoningEffort=cfg["reasoningEffort"], reasoningEfforts=REASONING_EFFORTS,
                                            capture=capture.ready, captureError=capture.error,
                                            warnings=store.load_errors + store.inbox_errors))
@@ -293,6 +297,8 @@ class Handler(BaseHTTPRequestHandler):
                 capture.set_settings(form["seconds"], form["hotkeys"])
             elif path == "/api/reasoning-effort":
                 store.set_reasoning_effort(form.get("reasoningEffort"))
+            elif path == "/api/analysis-model":
+                agent.select_model(form.get("modelProvider"), form.get("analysisModel"), form.get("reasoningEffort"))
             elif path == "/api/connect":
                 agent.connect()
             elif path == "/api/disconnect":

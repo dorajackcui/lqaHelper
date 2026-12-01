@@ -20,6 +20,7 @@ from pathlib import Path
 
 from vendor import imagesize
 from .hotkeys import DEFAULT_HOTKEYS, LEGACY_HOTKEYS
+from .models import DEFAULT_MODEL
 from .strings import StringCatalog
 
 
@@ -31,6 +32,7 @@ REASONING_EFFORTS = {
     "low": "Low", "medium": "Medium", "high": "High",
     "xhigh": "Extra High", "max": "Max", "ultra": "Ultra",
 }
+MODEL_EFFORTS = {"none": "None", "minimal": "Minimal", **REASONING_EFFORTS}
 SHAREX_FILENAME = re.compile(r"LQA_[A-Za-z0-9_-]{5,100}\.(png|jpe?g)", re.IGNORECASE | re.ASCII)
 
 
@@ -228,12 +230,15 @@ class Store:
         if self.config_path.exists():
             self.config = read_json(self.config_path)
             self.config.setdefault("reasoningEffort", DEFAULT_REASONING_EFFORT)
+            self.config.setdefault("modelProvider", "")
+            self.config.setdefault("analysisModel", DEFAULT_MODEL)
             if "hotkeys" not in self.config:
                 self.save_config(hotkeys=LEGACY_HOTKEYS.copy())
         else:
             self.config = {
                 "projects": [], "active": "", "sessions": [], "seconds": 3, "hotkeys": DEFAULT_HOTKEYS.copy(),
-                "agent": False, "reasoningEffort": DEFAULT_REASONING_EFFORT, "secret": secrets.token_urlsafe(32),
+                "agent": False, "reasoningEffort": DEFAULT_REASONING_EFFORT, "modelProvider": "",
+                "analysisModel": DEFAULT_MODEL, "secret": secrets.token_urlsafe(32),
             }
             write_json(self.config_path, self.config)
         self.shots = {}
@@ -281,7 +286,7 @@ class Store:
             self.config = updated
 
     def set_reasoning_effort(self, value):
-        if not isinstance(value, str) or value not in REASONING_EFFORTS:
+        if not isinstance(value, str) or value not in MODEL_EFFORTS:
             raise ValueError("请选择列表中的推理强度。")
         self.save_config(reasoningEffort=value)
 
@@ -478,7 +483,8 @@ class Store:
             for shot in sorted(self.shots.values(), key=lambda s: s["created"]):
                 if (shot["status"] == "queued" and shot.get("reviewAfter", 0) <= now
                         and not any(end > now for end in shot.get("editorLeases", {}).values())):
-                    running = dict(shot, status="running", reasoningEffort=self.config["reasoningEffort"])
+                    running = dict(shot, status="running", reasoningEffort=self.config["reasoningEffort"],
+                                   modelProvider=self.config["modelProvider"], analysisModel=self.config["analysisModel"])
                     running.pop("editorLeases", None)
                     self.commit(running)
                     return copy.deepcopy(running), copy.deepcopy(self.project(shot["project"]))

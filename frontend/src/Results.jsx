@@ -18,7 +18,7 @@ export function Shots({ state, refresh }) {
     <CardContent className="p-0"><button type="button" className="card shot-open" data-shot={shot.id} onClick={() => openShot(shot.id)}>
       <img className="thumb" loading="lazy" alt="" src={"/image/" + shot.id + "/" + (shot.marked ? "marked" : "original") + "?v=" + shot.revision} />
       <span className="shot-info">
-        <span className="shot-heading"><strong>{displayTime(shot)}</strong><Badge variant="secondary" className={"status-" + shot.status}>{shot.status === "queued" && state.agent !== "ready" ? "等待连接" : statuses[shot.status]}</Badge></span>
+        <span className="shot-heading"><strong>{displayTime(shot)}</strong><Badge variant="secondary" className={"status-" + shot.status}>{shot.status === "queued" && !["ready","gateway"].includes(state.agent) ? "等待连接" : statuses[shot.status]}</Badge></span>
         <span className="shot-caption">{[...shot.tags, shot.note].filter(Boolean).join(" · ") || shot.name}</span>
       </span>
     </button></CardContent>
@@ -26,6 +26,7 @@ export function Shots({ state, refresh }) {
       <AccordionTrigger>{shot.status === "error" ? "查看失败原因" : "分析详情"}</AccordionTrigger><AccordionContent>
         <p className="whitespace-pre-wrap">{shot.errorHint || shot.error || shot.summary}</p>
         {shot.errorHint && shot.error && <p className="hint mt-2 whitespace-pre-wrap break-words">原始信息　{shot.error}</p>}
+        {shot.analysisModel !== undefined && <p className="hint mt-2">模型 · {shot.analysisModel || "跟随 Codex 默认模型"}{shot.modelProvider && "　提供方 · " + shot.modelProvider}</p>}
         {shot.reasoningEffort && <p className="hint mt-2">推理强度 · {state.reasoningEfforts?.[shot.reasoningEffort] || shot.reasoningEffort}</p>}
         <Button type="button" size="sm" variant="outline" className="mt-3" data-retry={shot.id} onClick={() => api("/api/retry", { id: shot.id }).then(refresh).catch(reportError)}>重新分析</Button>
       </AccordionContent></AccordionItem></Accordion>}

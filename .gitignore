@@ -25,6 +25,7 @@
 !/vendor/excel/
 !/vendor/formdata/
 !/vendor/imagesize/
+!/vendor/tomli/
 
 # Local state, including archives placed inside a source directory.
 .lqa/

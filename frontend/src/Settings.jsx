@@ -121,12 +121,39 @@ export function CaptureSettings({ state, close, refresh, onQuit }) {
   </Panel>;
 }
 
-export const agentLabels = { checking: "检查中", disconnected: "未连接", ready: "已登录", signed_out: "等待登录", missing: "未找到 CLI", unavailable: "暂不可用", unknown: "状态未知" };
+export const agentLabels = { checking: "检查中", disconnected: "未连接", ready: "已登录", gateway: "已选网关", route_missing: "路由已移除", route_key_missing: "缺少网关凭据", route_unavailable: "配置不可读", signed_out: "等待登录", missing: "未找到 CLI", unavailable: "暂不可用", unknown: "状态未知" };
+const modelGroup = id => id.includes("/") ? id.split("/")[0] : "";
 const agentText = { ready: "已确认本机 Codex CLI 已登录。每次分析的结果见截图卡片，失败时可展开「查看失败原因」。", signed_out: "正在等待 Codex 登录。完成登录后，队列会自动继续。",
+  gateway: "截图分析将使用所选网关和它在本机 Codex 中配置的凭据。", route_missing: "本机 Codex 已移除所选提供方。请重新选择并保存模型，队列会继续处理。",
+  route_key_missing: "工作台读不到网关配置要求的密钥环境变量。请在公司网关配置生效的环境里重新启动 Start.cmd。",
+  route_unavailable: "工作台无法读取本机 Codex 配置，请检查 config.toml。",
   unknown: "暂时读不到工作台状态，无法确认 Codex 当前是否已登录。连接恢复后会自动更新。",
   missing: "本机未找到 Codex CLI。", unavailable: "暂时无法读取 Codex 登录状态。", disconnected: "连接本机 Codex 后，已保存的截图会按顺序分析。" };
 export function AgentSettings({ state, status, close, refresh }) {
   const [busy, setBusy] = useState(false);
+  const [provider, setProvider] = useState(state.modelProvider);
+  const [model, setModel] = useState(state.analysisModel);
+  const [group, setGroup] = useState(() => modelGroup(state.analysisModel || "") || "*"), [catalog, setCatalog] = useState(null);
+  const [catalogError, setCatalogError] = useState(""), [pendingEffort, setPendingEffort] = useState("");
+  useEffect(() => {
+    const controller = new AbortController();
+    setCatalog(null); setCatalogError("");
+    api("/api/codex-models?provider=" + encodeURIComponent(provider), undefined, { signal: controller.signal })
+      .then(data => { if (!controller.signal.aborted) setCatalog(data); })
+      .catch(error => { if (!controller.signal.aborted) setCatalogError(error.message); });
+    return () => controller.abort();
+  }, [provider]);
+  const models = catalog?.models || [];
+  const groups = [...new Set(models.map(item => modelGroup(item.id)))];
+  const activeGroup = groups.includes(group) ? group : "*";
+  const visible = activeGroup === "*" ? models : models.filter(item => modelGroup(item.id) === activeGroup);
+  const info = models.find(item => item.id === (model || catalog?.defaultModel));
+  const labels = { ...state.reasoningEfforts, none: "None", minimal: "Minimal" };
+  const levels = info?.levels?.filter(level => level in labels);
+  const efforts = levels?.length ? levels : Object.keys(state.reasoningEfforts);
+  const preferred = pendingEffort || state.reasoningEffort;
+  const effort = efforts.includes(preferred) ? preferred : efforts.includes(info?.defaultEffort) ? info.defaultEffort : efforts[0];
+  const changed = provider !== state.modelProvider || model !== state.analysisModel;
   const disabled = busy || status === "unknown";
   async function action(path, body, message) {
     setBusy(true);
@@ -135,12 +162,29 @@ export function AgentSettings({ state, status, close, refresh }) {
   }
   return <Panel id="agent-dialog" title="Codex 设置" close={close} busy={busy}>
     <div className="form-stack"><div><p id="agent-detail">{agentText[status] || "正在检查本机 Codex。"}</p><p className="hint mt-2">连接后，排队的截图、标注和项目参考文本将交给 Codex 分析。</p></div>
-      <div className="field"><Label htmlFor="reasoning-effort">推理强度 <small>GPT-6.2 Sol</small></Label><NativeSelect id="reasoning-effort" disabled={disabled} value={state.reasoningEffort} aria-describedby="effort-hint"
-        onChange={e => action("/api/reasoning-effort", { reasoningEffort: e.target.value }, "推理强度已保存")}>{Object.entries(state.reasoningEfforts || {}).map(([value,label]) =>
-          <NativeSelectOption key={value} value={value}>{label}</NativeSelectOption>)}</NativeSelect>
-        <p className="hint" id="effort-hint">自动保存。所有项目从下一次截图分析开始使用所选强度。</p></div>
+      <div className="field"><Label htmlFor="model-provider">模型提供方</Label><NativeSelect id="model-provider" value={provider} disabled={disabled || !catalog}
+        onChange={e => { setProvider(e.target.value); setModel(""); setGroup("*"); setPendingEffort(""); }}>
+        <NativeSelectOption value="">跟随本机 Codex{catalog?.defaultProvider ? " · " + catalog.defaultProvider : ""}</NativeSelectOption>
+        {provider && !catalog?.providers.some(item => item.id === provider) && <NativeSelectOption value={provider}>{provider}</NativeSelectOption>}
+        {catalog?.providers.map(item => <NativeSelectOption key={item.id} value={item.id}>{item.name === item.id ? item.id : item.name + " · " + item.id}</NativeSelectOption>)}
+      </NativeSelect></div>
+      {groups.some(Boolean) && <div className="field"><Label htmlFor="model-group">模型组</Label><NativeSelect id="model-group" value={activeGroup} disabled={disabled}
+        onChange={e => { const next = e.target.value; setGroup(next); if (next !== "*" && (!model || modelGroup(model) !== next)) { setModel(models.find(item => modelGroup(item.id) === next).id); setPendingEffort(""); } }}>
+        <NativeSelectOption value="*">全部模型</NativeSelectOption>{groups.map(id => <NativeSelectOption key={id} value={id}>{id || "未分组"}</NativeSelectOption>)}
+      </NativeSelect></div>}
+      <div className="field"><Label htmlFor="analysis-model">分析模型</Label><NativeSelect id="analysis-model" value={model} disabled={disabled || !catalog}
+        onChange={e => { setModel(e.target.value); setPendingEffort(""); }}>
+        {activeGroup === "*" && <NativeSelectOption value="">跟随 Codex 默认模型{catalog?.defaultModel ? " · " + catalog.defaultModel : ""}</NativeSelectOption>}
+        {model && !visible.some(item => item.id === model) && <NativeSelectOption value={model}>{model}（已保存）</NativeSelectOption>}
+        {visible.map(item => <NativeSelectOption key={item.id} value={item.id}>{item.id}</NativeSelectOption>)}
+      </NativeSelect>{(!catalog || catalog.notice) && <p className="hint" role="status">{catalogError || catalog?.notice || "正在读取本机 Codex 模型目录…"}</p>}</div>
+      <div className="field"><Label htmlFor="reasoning-effort">推理强度</Label><NativeSelect id="reasoning-effort" disabled={disabled} value={effort} aria-describedby="effort-hint"
+        onChange={e => { if (changed) setPendingEffort(e.target.value); else { setPendingEffort(""); action("/api/reasoning-effort", { reasoningEffort: e.target.value }, "推理强度已保存"); } }}>{efforts.map(value =>
+          <NativeSelectOption key={value} value={value}>{labels[value]}</NativeSelectOption>)}</NativeSelect>
+        <p className="hint" id="effort-hint">模型设置用于所有项目，从下一次分析起生效。</p></div>
       <DialogFooter>{(!state.connected || status === "missing") && <Button asChild variant="link" className="mr-auto"><a href="https://developers.openai.com/codex/cli/#install-codex" target="_blank" rel="noreferrer">首次使用？安装 Codex CLI</a></Button>}
         {state.connected && <Button id="disconnect" variant="outline" disabled={disabled} onClick={() => action("/api/disconnect", {})}>暂停后台分析</Button>}
-        {status !== "ready" && status !== "unknown" && <Button id="connect" disabled={disabled} onClick={() => action("/api/connect", {})}>{status === "signed_out" ? "打开登录" : "连接 Codex"}</Button>}</DialogFooter>
+        {!["ready","gateway","unknown"].includes(status) && <Button id="connect" disabled={disabled || changed} onClick={() => action("/api/connect", {})}>{status === "signed_out" ? "打开登录" : "连接 Codex"}</Button>}
+        {changed && <Button id="save-model" disabled={disabled || !catalog} onClick={async () => { await action("/api/analysis-model", { modelProvider: provider, analysisModel: model, reasoningEffort: effort }, "分析模型已保存"); setPendingEffort(""); }}>保存模型</Button>}</DialogFooter>
     </div></Panel>;
 }

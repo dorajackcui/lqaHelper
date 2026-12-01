@@ -9,7 +9,8 @@ import threading
 import time
 from pathlib import Path
 
-from .store import DEFAULT_REASONING_EFFORT, read_json
+from .models import DEFAULT_MODEL, codex_config, provider_args, route_status
+from .store import DEFAULT_REASONING_EFFORT, MODEL_EFFORTS, read_json
 
 
 ASSETS = Path(__file__).resolve().parent.parent / "resources"
@@ -18,7 +19,7 @@ HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 REVIEW_TIMEOUT = 240
 
 
-def review_error_hint(detail):
+def review_error_hint(detail, provider=""):
     """Explain a saved CLI diagnostic without changing the archived evidence."""
     if not isinstance(detail, str):
         return ""
@@ -27,6 +28,8 @@ def review_error_hint(detail):
                        r"|\b([45]\d\d)\s+(?:unauthorized|forbidden|too many requests|bad gateway|service unavailable|gateway timeout)\b", message)
     code = (status[1] or status[2]) if status else None
     if code == "401" or "invalid_api_key" in message or "token_expired" in message:
+        if provider:
+            return "所选网关拒绝了本次身份验证。请检查本机 Codex 中该提供方的凭据，然后点击「重新分析」。"
         return "Codex 服务拒绝了本次身份验证。请重新登录 Codex CLI，然后点击「重新分析」。"
     if code == "403":
         return "Codex 服务拒绝访问。请检查当前账号的模型访问权限，然后点击「重新分析」。"
@@ -69,11 +72,14 @@ def codex_executable():
     return str(installed) if installed and installed.is_file() else None
 
 
-def check_login(exe):
+def check_login(exe, provider=""):
     if not exe:
         return "missing"
+    status = route_status(provider)
+    if status:
+        return status
     try:
-        result = subprocess.run([exe, "login", "status"], capture_output=True, timeout=12,
+        result = subprocess.run([exe, "login", "status", *provider_args(provider)], capture_output=True, timeout=12,
                                 creationflags=HIDDEN)
         message = (result.stdout + result.stderr).decode("utf-8", "replace").lower()
         if result.returncode == 0 and "logged in" in message and "not logged in" not in message:
@@ -132,8 +138,12 @@ def analyze(exe, shot, project, folder, current=lambda: True):
             if shot["marked"]:
                 images.append((shot["marked"], "annotated.png"))
         effort = shot.get("reasoningEffort", DEFAULT_REASONING_EFFORT)
-        args = [
-            exe, "exec", "--model", "gpt-6.2-sol", "--config", f'model_reasoning_effort="{effort}"',
+        model = shot.get("analysisModel", DEFAULT_MODEL)
+        args = [exe, "exec"]
+        if model:
+            args.extend(["--model", model])
+        args += [
+            "--config", f'model_reasoning_effort="{effort}"', *provider_args(shot.get("modelProvider", "")),
             "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only",
             "--output-schema", str(SCHEMA), "--output-last-message", str(work / "result.json"),
         ]
@@ -175,6 +185,19 @@ class Agent:
         self.next_check = 0
         self.lock = threading.Lock()
 
+    def select_model(self, provider, model, effort):
+        _, config = codex_config()
+        if not isinstance(provider, str) or (provider and provider not in config.get("model_providers", {})):
+            raise ValueError("所选提供方已不在本机 Codex 配置中，请重新打开设置。")
+        if not isinstance(model, str) or model.startswith("-") or any(c.isspace() or not c.isprintable() for c in model):
+            raise ValueError("请选择有效的模型 ID。")
+        if not isinstance(effort, str) or effort not in MODEL_EFFORTS:
+            raise ValueError("请选择有效的推理强度。")
+        with self.lock:
+            self.store.save_config(modelProvider=provider, analysisModel=model, reasoningEffort=effort)
+            self.next_check = 0
+            self.wake.set()
+
     def connect(self):
         with self.lock:
             self.exe = codex_executable()
@@ -182,36 +205,42 @@ class Agent:
                 self.status = "missing"
                 raise ValueError("没有找到 Codex CLI。安装 Codex 后重新连接。")
             self.store.save_config(agent=True)
-            self.status = check_login(self.exe)
-            if self.status != "ready" and (not self.login_process or self.login_process.poll() is not None):
-                self.login_process = subprocess.Popen([self.exe, "login"],
+            provider = self.store.config["modelProvider"]
+            self.status = check_login(self.exe, provider)
+            if self.status in ("signed_out", "unavailable") and (not self.login_process or self.login_process.poll() is not None):
+                self.login_process = subprocess.Popen([self.exe, "login", *provider_args(provider)],
                     creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
             self.next_check = 0
             self.wake.set()
 
+    def next_job(self):
+        with self.lock:
+            if not self.store.config["agent"]:
+                self.status = "disconnected"
+                return None
+            if time.monotonic() >= self.next_check or self.status == "disconnected":
+                self.exe = codex_executable()
+                self.status = check_login(self.exe, self.store.config["modelProvider"])
+                self.next_check = time.monotonic() + (25 if self.status in ("ready", "gateway") else 4)
+            if self.status in ("ready", "gateway"):
+                return self.store.claim()
+            return None
+
     def run(self):
         while not self.stop.is_set():
             try:
-                if not self.store.config["agent"]:
-                    self.status = "disconnected"
-                else:
-                    if time.monotonic() >= self.next_check or self.status == "disconnected":
-                        self.exe = codex_executable()
-                        self.status = check_login(self.exe)
-                        self.next_check = time.monotonic() + (25 if self.status == "ready" else 4)
-                    if self.status == "ready":
-                        job = self.store.claim()
-                        if job:
-                            shot, project = job
-                            try:
-                                report = analyze(self.exe, shot, project, self.store.folder(shot),
-                                                 lambda: self.store.is_running(shot["id"], shot["revision"]))
-                                if report is not None:
-                                    self.store.complete(shot["id"], shot["revision"], report)
-                            except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
-                                self.store.complete(shot["id"], shot["revision"], error=str(exc)[:450])
-                                self.next_check = 0
-                            continue
+                job = self.next_job()
+                if job:
+                    shot, project = job
+                    try:
+                        report = analyze(self.exe, shot, project, self.store.folder(shot),
+                                         lambda: self.store.is_running(shot["id"], shot["revision"]))
+                        if report is not None:
+                            self.store.complete(shot["id"], shot["revision"], report)
+                    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
+                        self.store.complete(shot["id"], shot["revision"], error=str(exc)[:450])
+                        self.next_check = 0
+                    continue
             except Exception:
                 logging.exception("后台分析暂时中断")
             self.wake.wait(1)

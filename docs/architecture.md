@@ -7,7 +7,7 @@
 | [`Start.cmd`](../Start.cmd)、[`app.py`](../app.py) | 启动工作台，提供本机 HTTP 服务、前端资源、项目 API 和 CSV 导出 |
 | [`lqa/capture.py`](../lqa/capture.py)、[`lqa/hotkeys.py`](../lqa/hotkeys.py)、[`lqa/preview.py`](../lqa/preview.py) | ShareX 配置与运行、快捷键注册和预览点击交接 |
 | [`lqa/store.py`](../lqa/store.py) | 项目与截图归档、收件箱恢复、标注版本和分析队列 |
-| [`lqa/agent.py`](../lqa/agent.py)、[`resources/`](../resources/) | 调用本机 Codex CLI，通过检查说明和报告 schema 获取结构化问题 |
+| [`lqa/agent.py`](../lqa/agent.py)、[`lqa/models.py`](../lqa/models.py)、[`resources/`](../resources/) | 读取本机 Codex 提供方和模型目录，调用 CLI 按报告 schema 返回截图分析 |
 | [`lqa/excel.py`](../lqa/excel.py)、[`lqa/strings.py`](../lqa/strings.py) | Excel 行索引、语言包检索以及问题与词条的核实关联 |
 | [`frontend/src/`](../frontend/src/) | 工作台界面、项目设置、截图编辑器以及问题与相关条目视图 |
 
@@ -15,7 +15,7 @@
 
 1. ShareX 将截图交给本机工作台，收件箱扫描会恢复待归档文件。截图根据拍摄时间绑定当时选中的项目，同一张 ShareX 截图的重复回调共用原归档。
 2. 原图和 `capture.json` 写入项目归档，截图进入待分析队列。预览结束、编辑器会话释放后，队列才会领取当前截图版本。标注修改会更新版本并重新排队。
-3. Codex CLI 在临时目录中读取截图、项目要求和参考文本，按 [`report.schema.json`](../resources/report.schema.json) 返回报告。分析结果仅写回仍处于分析中的对应版本。应用重启时，中断的分析会重新排队。
+3. 领取任务时将工作台选择的提供方、模型和推理强度写进当次截图记录。Codex CLI 在临时目录中读取截图、项目要求和参考文本，按 [`report.schema.json`](../resources/report.schema.json) 返回报告。显式选择的提供方和模型通过 CLI 参数传递，选择跟随默认值时由 CLI 读取本机配置。分析结果仅写回仍处于分析中的对应版本。应用重启时，中断的分析会重新排队。
 4. 问题保存在截图归档中。词条视图对照项目语言包核实关联，按 Key 和中文原文汇总同一条目的问题与来源行。
 
 ## 本地数据
