@@ -6,6 +6,7 @@
 !/.github/
 !/LICENSE*
 !/README.md
+!/AGENTS.md
 !/Start.cmd
 !/setup-sharex.ps1
 !/app.py
@@ -70,6 +71,7 @@ HotkeysConfig.json
 *.jpg
 *.jpeg
 *.webp
+!/docs/assets/workbench.png
 !/tests/fixtures/capture.jpg
 !/tests/fixtures/glossary.xls
 !/tests/fixtures/glossary.xlsx
