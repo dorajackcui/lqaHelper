@@ -9,7 +9,9 @@ import threading
 import time
 from pathlib import Path
 
-from .models import DEFAULT_MODEL, codex_config, provider_args, route_status
+from .models import (
+    DEFAULT_MODEL, codex_config, compatible_catalog_args, provider_args, reported_reasoning_levels, route_status,
+)
 from .store import DEFAULT_REASONING_EFFORT, MODEL_EFFORTS, read_json
 
 
@@ -19,11 +21,21 @@ HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 REVIEW_TIMEOUT = 240
 
 
-def review_error_hint(detail, provider=""):
+def review_error_hint(detail, provider="", effort=None):
     """Explain a saved CLI diagnostic without changing the archived evidence."""
     if not isinstance(detail, str):
         return ""
     message = detail.lower()
+    levels = reported_reasoning_levels(message)
+    if levels:
+        if isinstance(effort, str) and effort in MODEL_EFFORTS and effort not in levels and any(
+                marker in message for marker in ("model_catalog_json", "error loading config.toml", "model_reasoning_effort")):
+            highest = next((label for level, label in reversed(MODEL_EFFORTS.items()) if level in levels), "High")
+            return (f"这台电脑的 Codex CLI 不支持 {MODEL_EFFORTS[effort]}。请在「Codex 设置」选择该模型支持的强度"
+                    f"（当前 CLI 最高支持 {highest}），或更新 Codex CLI 后点击「重新分析」。")
+        if "failed to parse model_catalog_json" in message:
+            return ("这台电脑的 Codex CLI 无法读取模型目录中的推理强度。请先点击「重新分析」。"
+                    "如果再次出现此错误，请更新 Codex CLI，或请网关维护方提供兼容目录。")
     status = re.search(r"\b(?:http(?:/[\d.]+)?(?:\s+error)?|status(?:\s+code)?)\s*[:=]?\s*([45]\d\d)\b"
                        r"|\b([45]\d\d)\s+(?:unauthorized|forbidden|too many requests|bad gateway|service unavailable|gateway timeout)\b", message)
     code = (status[1] or status[2]) if status else None
@@ -79,11 +91,24 @@ def check_login(exe, provider=""):
     if status:
         return status
     try:
-        result = subprocess.run([exe, "login", "status", *provider_args(provider)], capture_output=True, timeout=12,
-                                creationflags=HIDDEN)
+        args = [exe, "login", "status", *provider_args(provider)]
+        options = dict(capture_output=True, timeout=12, creationflags=HIDDEN)
+        result = subprocess.run(args, **options)
+        incompatible = False
+        if result.returncode:
+            stderr = result.stderr.decode("utf-8", "replace")
+            incompatible = ("model_catalog_json" in stderr or "model_reasoning_effort" in stderr) and bool(
+                reported_reasoning_levels(stderr))
+            if incompatible:
+                with tempfile.TemporaryDirectory(prefix="lqa-codex-status-") as work:
+                    override = compatible_catalog_args(stderr, Path(work))
+                    if override:
+                        result = subprocess.run(args + override, **options)
         message = (result.stdout + result.stderr).decode("utf-8", "replace").lower()
         if result.returncode == 0 and "logged in" in message and "not logged in" not in message:
             return "ready"
+        if incompatible:
+            return "catalog_incompatible"
         return "signed_out" if "not logged in" in message else "unavailable"
     except (OSError, subprocess.TimeoutExpired):
         return "unavailable"
@@ -163,8 +188,13 @@ def analyze(exe, shot, project, folder, current=lambda: True):
             if local.stat().st_size <= 24000:
                 context["reference"]["text"] = local.read_text(encoding="utf-8")
         prompt = (ASSETS / "review.txt").read_text(encoding="utf-8") + "\n" + json.dumps(context, ensure_ascii=False)
+        options = dict(input=prompt.encode("utf-8"), cwd=work, current=current)
         try:
-            result = run_review_cli(args + ["-"], input=prompt.encode("utf-8"), cwd=work, current=current)
+            result = run_review_cli(args + ["-"], **options)
+            if result is not None and result.returncode and current():
+                override = compatible_catalog_args(result.stderr.decode("utf-8", "replace"), work, effort)
+                if override:
+                    result = run_review_cli(args + override + ["-"], **options)
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError(f"Codex 在 {REVIEW_TIMEOUT // 60} 分钟内没有完成分析。截图已归档，可以点击「重新分析」。") from exc
         if result is None:

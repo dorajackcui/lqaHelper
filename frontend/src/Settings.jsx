@@ -121,12 +121,13 @@ export function CaptureSettings({ state, close, refresh, onQuit }) {
   </Panel>;
 }
 
-export const agentLabels = { checking: "检查中", disconnected: "未连接", ready: "已登录", gateway: "已选网关", route_missing: "路由已移除", route_key_missing: "缺少网关凭据", route_unavailable: "配置不可读", signed_out: "等待登录", missing: "未找到 CLI", unavailable: "暂不可用", unknown: "状态未知" };
+export const agentLabels = { checking: "检查中", disconnected: "未连接", ready: "已登录", gateway: "已选网关", route_missing: "路由已移除", route_key_missing: "缺少网关凭据", route_unavailable: "配置不可读", catalog_incompatible: "配置不兼容", signed_out: "等待登录", missing: "未找到 CLI", unavailable: "暂不可用", unknown: "状态未知" };
 const modelGroup = id => id.includes("/") ? id.split("/")[0] : "";
 const agentText = { ready: "已确认本机 Codex CLI 已登录。每次分析的结果见截图卡片，失败时可展开「查看失败原因」。", signed_out: "正在等待 Codex 登录。完成登录后，队列会自动继续。",
   gateway: "截图分析将使用所选网关和它在本机 Codex 中配置的凭据。", route_missing: "本机 Codex 已移除所选提供方。请重新选择并保存模型，队列会继续处理。",
   route_key_missing: "工作台读不到网关配置要求的密钥环境变量。请在公司网关配置生效的环境里重新启动 Start.cmd。",
   route_unavailable: "工作台无法读取本机 Codex 配置，请检查 config.toml。",
+  catalog_incompatible: "当前 Codex CLI 无法用这份模型配置完成登录检查。请更新 CLI，或请网关维护方提供兼容配置，再连接 Codex。",
   unknown: "暂时读不到工作台状态，无法确认 Codex 当前是否已登录。连接恢复后会自动更新。",
   missing: "本机未找到 Codex CLI。", unavailable: "暂时无法读取 Codex 登录状态。", disconnected: "连接本机 Codex 后，已保存的截图会按顺序分析。" };
 export function AgentSettings({ state, status, close, refresh }) {

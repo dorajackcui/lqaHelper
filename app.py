@@ -33,7 +33,8 @@ FILES = {"/": ("index.html", "text/html; charset=utf-8"),
 
 def shot_view(shot):
     if shot["status"] == "error":
-        return dict(shot, errorHint=review_error_hint(shot.get("error", ""), shot.get("modelProvider", "")))
+        hint = review_error_hint(shot.get("error", ""), shot.get("modelProvider", ""), shot.get("reasoningEffort"))
+        return dict(shot, errorHint=hint)
     return shot
 
 

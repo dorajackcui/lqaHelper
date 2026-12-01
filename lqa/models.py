@@ -1,6 +1,7 @@
 """Read model choices from the same user configuration as the local Codex CLI."""
 import json
 import os
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -12,6 +13,14 @@ except ModuleNotFoundError:  # System Python 3.10
 
 
 DEFAULT_MODEL = "gpt-6.2-sol"
+EXTENDED_EFFORTS = ("max", "ultra")
+EFFORT_VARIANTS_ERROR = re.compile(
+    r"unknown variant `(?:max|ultra)`, expected one of ((?:`[a-z]+`, )*`[a-z]+`)"
+)
+CATALOG_PARSE_ERROR = re.compile(
+    r"^(?:WARNING: [^\r\n]*\r?\n)*Error(?: loading configuration)?:"
+    r" failed to parse model_catalog_json path `([^`\r\n]+)` as JSON:",
+)
 
 
 def codex_config():
@@ -38,6 +47,62 @@ def codex_config():
 
 def provider_args(provider):
     return ["--config", "model_provider=" + json.dumps(provider, ensure_ascii=False)] if provider else []
+
+
+def reported_reasoning_levels(detail):
+    match = EFFORT_VARIANTS_ERROR.search(detail)
+    if not match:
+        return ()
+    levels = tuple(re.findall(r"`([a-z]+)`", match[1]))
+    return levels if {"low", "medium", "high"}.issubset(levels) else ()
+
+
+def compatible_catalog_args(error, work, effort=None):
+    """Override a rejected catalog for this invocation using the CLI's reported enum values."""
+    error = error.lstrip()
+    failure = CATALOG_PARSE_ERROR.match(error)
+    if not failure:
+        return []
+    levels = reported_reasoning_levels(error[failure.end():].partition("\n")[0])
+    if not levels or (effort is not None and effort not in levels):
+        return []
+    incompatible = tuple(level for level in EXTENDED_EFFORTS if level not in levels)
+    try:
+        home, config = codex_config()
+        catalog = config.get("model_catalog_json")
+        if not isinstance(catalog, str):
+            return []
+        path = home / Path(catalog).expanduser()
+        if path.resolve() != Path(failure[1]).resolve():
+            return []
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        if not isinstance(data, dict) or not isinstance(data.get("models"), list):
+            return []
+        changed = False
+        for model in data["models"]:
+            if not isinstance(model, dict):
+                continue
+            options = model.get("supported_reasoning_levels", [])
+            if not isinstance(options, list):
+                continue
+            allowed = [
+                option for option in options
+                if not isinstance(option, dict) or option.get("effort") not in incompatible
+            ]
+            if allowed != options:
+                model["supported_reasoning_levels"] = allowed
+                changed = True
+            if model.get("default_reasoning_level") in incompatible:
+                advertised = [option.get("effort") for option in allowed if isinstance(option, dict)]
+                model["default_reasoning_level"] = next((level for level in reversed(levels) if level in advertised), None)
+                changed = True
+        if not changed:
+            return []
+        override_path = work / "lqa-compatible-models.json"
+        override_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    except (OSError, ValueError, RuntimeError):
+        return []
+    return ["--config", "model_catalog_json=" + json.dumps(str(override_path), ensure_ascii=False)]
 
 
 def model_options(exe, provider=""):
