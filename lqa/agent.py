@@ -1,3 +1,4 @@
+import ctypes
 import json
 import logging
 import os
@@ -7,6 +8,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from ctypes import wintypes
 from pathlib import Path
 
 from .codex_runtime import installed_codex, prepare_codex
@@ -14,6 +16,7 @@ from .gateway import MANAGED_PROVIDER, gateway_credentials, gateway_environment,
 from .models import (
     DEFAULT_MODEL, codex_config, compatible_catalog_args, provider_args, reported_reasoning_levels, route_status,
 )
+from .sharex_process import JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JobLimits
 from .store import Conflict, DEFAULT_REASONING_EFFORT, MODEL_EFFORTS, read_json
 
 
@@ -91,6 +94,14 @@ def codex_executable():
     return str(installed) if installed and installed.is_file() else None
 
 
+def gateway_executable(root):
+    exe = codex_executable()
+    if exe:
+        return exe, "local"
+    cached = installed_codex(root)
+    return (str(cached), "cached") if cached else (None, "download")
+
+
 def check_login(exe, provider=""):
     if not exe:
         return "missing"
@@ -137,29 +148,108 @@ def validate_report(report):
     return report
 
 
-def run_review_cli(args, *, input, cwd, current, env=None):
-    if not current():
+def own_review_process(process):
+    if os.name != "nt":
         return None
-    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                          cwd=cwd, env=env, creationflags=HIDDEN) as process:
-        deadline = time.monotonic() + REVIEW_TIMEOUT
-        try:
-            while current():
-                try:
-                    _, stderr = process.communicate(input, timeout=0.5)
-                    return subprocess.CompletedProcess(args, process.returncode, stderr=stderr)
-                except subprocess.TimeoutExpired:
-                    input = None  # communicate resumes reading the same pipes on the next call.
-                    if time.monotonic() >= deadline:
-                        raise subprocess.TimeoutExpired(args, REVIEW_TIMEOUT)
-        finally:
-            if process.poll() is None:
-                process.kill()
-                process.communicate()
+    kernel = ctypes.windll.kernel32
+    kernel.CreateJobObjectW.restype = wintypes.HANDLE
+    job = kernel.CreateJobObjectW(None, None)
+    if not job:
+        return None
+    handle = wintypes.HANDLE(job)
+    limits = JobLimits()
+    limits.basic.flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if (kernel.SetInformationJobObject(handle, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                                      ctypes.byref(limits), ctypes.sizeof(limits))
+            and kernel.AssignProcessToJobObject(handle, wintypes.HANDLE(int(process._handle)))):
+        return handle
+    kernel.CloseHandle(handle)
     return None
 
 
-def review(exe, work, images, prompt, model, effort, *, provider="", gateway=None, current=lambda: True):
+def read_review_events(events):
+    stage, diagnostic = None, ""
+    for _ in range(128):
+        line = events.readline()
+        if not line:
+            break
+        if not line.endswith(b"\n"):
+            events.seek(-len(line), 1)
+            break
+        try:
+            event = json.loads(line)
+        except (ValueError, UnicodeError):
+            continue
+        if not isinstance(event, dict):
+            continue
+        kind = event.get("type")
+        if kind == "turn.started":
+            stage = "waiting"
+        elif kind == "turn.completed":
+            stage = "finishing"
+        elif kind in ("error", "turn.failed"):
+            detail = event.get("error") if kind == "turn.failed" else event
+            if isinstance(detail, dict) and isinstance(detail.get("message"), str):
+                diagnostic = detail["message"]
+        elif kind in ("item.started", "item.updated", "item.completed"):
+            item = event.get("item")
+            if not isinstance(item, dict):
+                continue
+            if item.get("type") in ("command_execution", "mcp_tool_call", "web_search", "dynamic_tool_call"):
+                stage = "waiting" if kind == "item.completed" else "tool"
+            elif item.get("type") in ("reasoning", "agent_message"):
+                stage = "response"
+    return stage, diagnostic
+
+
+def run_review_cli(args, *, input, cwd, current, env=None, progress=None):
+    if not current():
+        return None
+    events_path = cwd / "events.jsonl"
+    # Files let wait() enforce the deadline even when a CLI never reads stdin or a helper inherits stderr.
+    with (tempfile.TemporaryFile(dir=cwd) as prompt, tempfile.TemporaryFile(dir=cwd) as errors,
+          events_path.open("wb") as output, events_path.open("rb") as events):
+        prompt.write(input)
+        prompt.seek(0)
+        with subprocess.Popen(args, stdin=prompt, stdout=output, stderr=errors,
+                              cwd=cwd, env=env, creationflags=HIDDEN) as process:
+            job = own_review_process(process)
+            deadline = time.monotonic() + REVIEW_TIMEOUT
+            diagnostic = ""
+            try:
+                if progress:
+                    progress("starting")
+                while current():
+                    stage, reported = read_review_events(events)
+                    diagnostic = reported or diagnostic
+                    if progress and stage:
+                        progress(stage)
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        raise subprocess.TimeoutExpired(args, REVIEW_TIMEOUT)
+                    try:
+                        process.wait(timeout=min(0.5, left))
+                    except subprocess.TimeoutExpired:
+                        continue
+                    size = errors.seek(0, os.SEEK_END)
+                    end = min(size, 256 * 1024)
+                    errors.seek(size - end)
+                    stderr = errors.read(end)
+                    if process.returncode:
+                        _, reported = read_review_events(events)
+                        diagnostic = reported or diagnostic
+                        if diagnostic:
+                            stderr += ("\nError: " + " ".join(diagnostic.splitlines())).encode("utf-8")
+                    return subprocess.CompletedProcess(args, process.returncode, stderr=stderr)
+            finally:
+                if job:
+                    ctypes.windll.kernel32.CloseHandle(job)
+                if process.poll() is None:
+                    process.kill()
+    return None
+
+
+def review(exe, work, images, prompt, model, effort, *, provider="", gateway=None, current=lambda: True, progress=None):
     result_file = work / "result.json"
     args = [str(exe), "exec"]
     if model:
@@ -167,12 +257,14 @@ def review(exe, work, images, prompt, model, effort, *, provider="", gateway=Non
     if effort:
         args.extend(["--config", f'model_reasoning_effort="{effort}"'])
     args += [
-        *provider_args(provider), "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only",
+        *provider_args(provider), "--json", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only",
         "--output-schema", str(SCHEMA), "--output-last-message", str(result_file),
     ]
     for image in images:
         args.extend(["--image", str(image)])
     options = dict(input=prompt.encode("utf-8"), cwd=work, current=current)
+    if progress:
+        options["progress"] = progress
     if gateway:
         options["env"] = gateway_environment(work, Path(exe), *gateway)
     try:
@@ -191,7 +283,7 @@ def review(exe, work, images, prompt, model, effort, *, provider="", gateway=Non
     return validate_report(read_json(result_file))
 
 
-def analyze(exe, shot, project, folder, current=lambda: True, *, gateway=None):
+def analyze(exe, shot, project, folder, current=lambda: True, *, gateway=None, progress=None):
     with tempfile.TemporaryDirectory(prefix="lqa-review-") as temp:
         work = Path(temp)
         crop = shot.get("crop")
@@ -220,7 +312,7 @@ def analyze(exe, shot, project, folder, current=lambda: True, *, gateway=None):
         prompt = (ASSETS / "review.txt").read_text(encoding="utf-8") + "\n" + json.dumps(context, ensure_ascii=False)
         return review(exe, work, attachments, prompt, shot.get("analysisModel", DEFAULT_MODEL),
                       shot.get("reasoningEffort", DEFAULT_REASONING_EFFORT), provider=shot.get("modelProvider", ""),
-                      gateway=gateway, current=current)
+                      gateway=gateway, current=current, progress=progress)
 
 
 class Agent:
@@ -259,7 +351,9 @@ class Agent:
         if not self.gateway_setup.acquire(blocking=False):
             raise Conflict("另一个窗口正在准备 Codex 或测试网关，请稍候。")
         try:
-            exe = prepare_codex(self.store.root)
+            exe, source = gateway_executable(self.store.root)
+            if not exe:
+                exe = prepare_codex(self.store.root)
             with tempfile.TemporaryDirectory(prefix="lqa-gateway-test-") as temp:
                 try:
                     result = review(exe, Path(temp), [ASSETS / "gateway-test.png"],
@@ -271,6 +365,8 @@ class Agent:
                     hint = review_error_hint(reason, MANAGED_PROVIDER, effort, setup=True)
                     if not hint:
                         hint = "请检查网关的流式 /responses、图片输入和所选模型强度。"
+                    if source == "local" and "unexpected argument" in reason.lower():
+                        hint = "本机 Codex CLI 可能版本过旧，请更新后再试。"
                     raise ValueError("合成截图测试失败。" + hint + "\n" + reason) from None
             if result is None or self.stop.is_set():
                 raise ValueError("工作台正在退出，请重新启动后测试。")
@@ -321,7 +417,7 @@ class Agent:
             gateway = config.get("customGateway", {}) if config["modelProvider"] == MANAGED_PROVIDER else None
             if time.monotonic() >= self.next_check or self.status == "disconnected":
                 if gateway is not None:
-                    self.exe = installed_codex(self.store.root)
+                    self.exe, _ = gateway_executable(self.store.root)
                     self.status = "gateway" if self.exe else "runtime_missing"
                 else:
                     self.exe = codex_executable()
@@ -341,12 +437,16 @@ class Agent:
                     shot, project, exe, saved_gateway = job
                     try:
                         gateway = gateway_credentials(saved_gateway, saved_gateway) if saved_gateway is not None else None
+                        ident, revision = shot["id"], shot["revision"]
                         report = analyze(exe, shot, project, self.store.folder(shot),
-                                         lambda: self.store.is_running(shot["id"], shot["revision"]), gateway=gateway)
+                                         lambda: not self.stop.is_set() and self.store.is_running(ident, revision),
+                                         gateway=gateway, progress=lambda stage: self.store.review_stage(ident, revision, stage))
                         if report is not None:
-                            self.store.complete(shot["id"], shot["revision"], report)
-                    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
-                        self.store.complete(shot["id"], shot["revision"], error=str(exc)[:450])
+                            self.store.complete(ident, revision, report)
+                    except Exception as exc:
+                        if not isinstance(exc, (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired)):
+                            logging.exception("处理截图分析结果失败")
+                        self.store.complete(shot["id"], shot["revision"], error=(str(exc) or "处理截图分析结果失败。")[:450])
                         self.next_check = 0
                     continue
             except Exception:

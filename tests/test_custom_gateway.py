@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from lqa.agent import Agent
+from lqa.agent import Agent, gateway_executable
 from lqa.codex_runtime import prepare_codex, installation
 from lqa.gateway import MANAGED_PROVIDER, gateway_credentials, gateway_models, protect_key
 from lqa.store import Store
@@ -35,6 +35,18 @@ class CustomGateway(unittest.TestCase):
         self.assertEqual(request.full_url, self.base + "/models")
         self.assertEqual(request.get_header("Authorization"), "Bearer synthetic-token")
 
+    def test_gateway_runtime_prefers_local_then_cache(self):
+        local = str(self.root / "local.exe")
+        cached = self.root / "cache.exe"
+        with patch("lqa.agent.codex_executable", return_value=local) as installed, \
+                patch("lqa.agent.installed_codex", return_value=cached) as cache:
+            self.assertEqual(gateway_executable(self.root), (local, "local"))
+            cache.assert_not_called()
+            installed.return_value = None
+            self.assertEqual(gateway_executable(self.root), (str(cached), "cached"))
+            cache.return_value = None
+            self.assertEqual(gateway_executable(self.root), (None, "download"))
+
     @unittest.skipUnless(os.name == "nt", "Windows DPAPI")
     def test_failed_test_cannot_replace_settings_or_record_credentials(self):
         store = Store(self.root)
@@ -48,9 +60,12 @@ class CustomGateway(unittest.TestCase):
         self.assertNotIn("synthetic-token", str(error.exception))
         self.assertEqual(store.config_path.read_bytes(), original)
 
-        with patch("lqa.agent.prepare_codex", return_value=self.root / "codex.exe"), \
-                patch("lqa.agent.review", return_value={"summary": "test", "issues": []}):
+        local = str(self.root / "codex.exe")
+        with patch("lqa.agent.codex_executable", return_value=local), \
+                patch("lqa.agent.prepare_codex", side_effect=AssertionError("The installed CLI should be used")), \
+                patch("lqa.agent.review", return_value={"summary": "test", "issues": []}) as review:
             agent.connect_gateway(form)
+        self.assertEqual(review.call_args.args[0], local)
         cfg = Store(self.root).config
         self.assertEqual(cfg["modelProvider"], MANAGED_PROVIDER)
         self.assertTrue(cfg["agent"])

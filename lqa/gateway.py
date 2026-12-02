@@ -139,6 +139,8 @@ def gateway_environment(work, exe, base_url, key):
     )
     (home / "config.toml").write_text(config, encoding="utf-8")
     env = {name: value for name, value in os.environ.items() if name.upper() in RUNTIME_ENV}
-    env.update(CODEX_HOME=str(home), LQA_GATEWAY_API_KEY=key,
-               PATH=str(exe.parent.parent / "codex-path") + os.pathsep + env.get("PATH", ""))
+    env.update(CODEX_HOME=str(home), LQA_GATEWAY_API_KEY=key)
+    bundled_path = exe.parent.parent / "codex-path"
+    if bundled_path.is_dir():
+        env["PATH"] = str(bundled_path) + os.pathsep + env.get("PATH", "")
     return env

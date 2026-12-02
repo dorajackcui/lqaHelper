@@ -94,6 +94,7 @@ export function GatewaySettings({ state, disabled, setBusy, refresh, pause }) {
     </div>
     {error && <Alert variant="destructive" role="alert"><TriangleAlert /><AlertDescription>{error}</AlertDescription></Alert>}
     <p className="hint" role="status">
+      {saved.runtimeSource === "local" && "将使用这台电脑已有的 Codex。 "}
       {!saved.runtimeReady && `首次测试会自动下载约 ${Math.round(saved.downloadBytes / 1048576)} MiB 的 Codex 运行时。\u0020`}
       测试使用合成截图。启用后，排队的截图和项目参考文本会交给这个网关分析。
     </p>

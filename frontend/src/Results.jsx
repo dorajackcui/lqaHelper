@@ -9,11 +9,32 @@ import { EmptyState, Keycaps } from "./Common";
 import { MANAGED_PROVIDER } from "./GatewaySettings";
 
 const statuses = { queued: "排队中", running: "分析中", done: "已分析", error: "分析失败" };
+const analysisStages = {
+  preparing: "准备截图和参考文本",
+  starting: "启动 Codex",
+  waiting: "等待模型响应",
+  tool: "检索参考文本或执行工具",
+  response: "收到模型输出",
+  finishing: "整理分析结果",
+};
+function elapsed(seconds) {
+  const whole = Math.max(0, Math.floor(seconds));
+  return whole < 60 ? whole + " 秒" : Math.floor(whole / 60) + " 分 " + whole % 60 + " 秒";
+}
 const severity = { critical: "严重", major: "主要", minor: "次要" };
 const categories = { Untranslated: "漏译", Truncation: "截断", Overflow: "超框", "Encoding/Font": "字体",
   Terminology: "术语", Fluency: "表达", Placeholder: "占位符", "Reference Mismatch": "参考不符", Other: "其他" };
 
 export function Shots({ state, refresh }) {
+  const running = state.shots.some(shot => shot.status === "running");
+  const [now, setNow] = useState(() => Date.now() / 1000);
+  useEffect(() => {
+    if (!running) return;
+    const update = () => setNow(Date.now() / 1000);
+    update();
+    const timer = setInterval(update, 1000);
+    return () => clearInterval(timer);
+  }, [running]);
   if (!state.shots.length) return <EmptyState icon={Camera} title="记录第一张截图">切到测试窗口，按 <Keycaps value={state.hotkeys.window} />。点右上角预览即可标注。</EmptyState>;
   return <div className="shot-grid">{state.shots.map(shot => <Card key={shot.id} className="shot-card">
     <CardContent className="p-0"><button type="button" className="card shot-open" data-shot={shot.id} onClick={() => openShot(shot.id)}>
@@ -21,6 +42,9 @@ export function Shots({ state, refresh }) {
       <span className="shot-info">
         <span className="shot-heading"><strong>{displayTime(shot)}</strong><Badge variant="secondary" className={"status-" + shot.status}>{shot.status === "queued" && !["ready","gateway"].includes(state.agent) ? "等待连接" : statuses[shot.status]}</Badge></span>
         <span className="shot-caption">{[...shot.tags, shot.note].filter(Boolean).join(" · ") || shot.name}</span>
+        {shot.status === "running" && shot.analysisStarted && <span className="hint">
+          {analysisStages[shot.analysisStage] || "处理中"} · {elapsed(now - shot.analysisStarted)}
+        </span>}
       </span>
     </button></CardContent>
     {["done", "error"].includes(shot.status) && <Accordion type="single" collapsible className="shot-review"><AccordionItem value="report">
@@ -30,6 +54,9 @@ export function Shots({ state, refresh }) {
         {shot.analysisModel !== undefined && <p className="hint mt-2">模型 · {shot.analysisModel || "跟随 Codex 默认模型"}{shot.modelProvider && "　提供方 · " + (shot.modelProvider === MANAGED_PROVIDER ? "自定义网关" : shot.modelProvider)}</p>}
         {shot.modelProvider === MANAGED_PROVIDER && !shot.reasoningEffort && <p className="hint mt-2">推理强度 · 跟随模型默认</p>}
         {shot.reasoningEffort && <p className="hint mt-2">推理强度 · {state.reasoningEfforts?.[shot.reasoningEffort] || shot.reasoningEffort}</p>}
+        {Number.isFinite(shot.analysisSeconds) && <p className="hint mt-2">
+          用时 {elapsed(shot.analysisSeconds)}{shot.status === "error" && analysisStages[shot.analysisStage] && " · 最后进度 " + analysisStages[shot.analysisStage]}
+        </p>}
         <Button type="button" size="sm" variant="outline" className="mt-3" data-retry={shot.id} onClick={() => api("/api/retry", { id: shot.id }).then(refresh).catch(reportError)}>重新分析</Button>
       </AccordionContent></AccordionItem></Accordion>}
   </Card>)}</div>;

@@ -483,7 +483,8 @@ class Store:
             for shot in sorted(self.shots.values(), key=lambda s: s["created"]):
                 if (shot["status"] == "queued" and shot.get("reviewAfter", 0) <= now
                         and not any(end > now for end in shot.get("editorLeases", {}).values())):
-                    running = dict(shot, status="running", reasoningEffort=self.config["reasoningEffort"],
+                    running = dict(shot, status="running", analysisStarted=now, analysisStage="preparing",
+                                   reasoningEffort=self.config["reasoningEffort"],
                                    modelProvider=self.config["modelProvider"], analysisModel=self.config["analysisModel"])
                     running.pop("editorLeases", None)
                     self.commit(running)
@@ -494,11 +495,20 @@ class Store:
             shot = self.shots.get(key)
             return shot is not None and shot["status"] == "running" and shot["revision"] == revision
 
+    def review_stage(self, key, revision, stage):
+        with self.lock:
+            if self.is_running(key, revision):
+                shot = self.shots[key]
+                if shot.get("analysisStage") != stage:
+                    self.shots[key] = dict(shot, analysisStage=stage)
+
     def complete(self, key, revision, report=None, error=""):
         with self.lock:
             if not self.is_running(key, revision):
                 return
             shot = self.shots[key]
+            if "analysisStarted" in shot:
+                shot = dict(shot, analysisSeconds=max(0, round(time.time() - shot["analysisStarted"])))
             if error:
                 self.commit(dict(shot, status="error", error=error))
                 return

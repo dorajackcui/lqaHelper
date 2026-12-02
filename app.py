@@ -15,10 +15,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from lqa.agent import Agent, HIDDEN, codex_executable, review_error_hint
+from lqa.agent import Agent, HIDDEN, codex_executable, gateway_executable, review_error_hint
 from lqa.models import model_options
 from lqa.capture import Capture
-from lqa.codex_runtime import RUNTIME_BYTES, installed_codex
+from lqa.codex_runtime import RUNTIME_BYTES
 from lqa.gateway import gateway_credentials, gateway_models
 from lqa.hotkeys import KEYS
 from lqa.preview import PreviewRequests
@@ -198,7 +198,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(store.related_entries(query["project"][0]))
             if path == "/api/state":
                 capture_ready = capture.ready
-                runtime_ready = installed_codex(store.root) is not None
+                _, runtime_source = gateway_executable(store.root)
                 with store.lock:
                     cfg = store.config
                     gateway = cfg.get("customGateway", {})
@@ -211,7 +211,8 @@ class Handler(BaseHTTPRequestHandler):
                                            reasoningEffort=cfg["reasoningEffort"], reasoningEfforts=REASONING_EFFORTS,
                                            customGateway=dict(baseUrl=gateway.get("baseUrl", ""), hasKey=bool(gateway.get("key")),
                                                               model=gateway.get("model", ""), effort=gateway.get("effort", ""),
-                                                              runtimeReady=runtime_ready, downloadBytes=RUNTIME_BYTES),
+                                                              runtimeReady=runtime_source != "download",
+                                                              runtimeSource=runtime_source, downloadBytes=RUNTIME_BYTES),
                                            capture=capture_ready, captureError=capture.error,
                                            warnings=store.load_errors + store.inbox_errors))
             parts = path.strip("/").split("/")

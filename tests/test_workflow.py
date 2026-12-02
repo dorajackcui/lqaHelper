@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.request
 import uuid
@@ -309,6 +310,13 @@ class Workflow(unittest.TestCase):
         self.assertIn("远端服务", shot_view(archived)["errorHint"])
         reopened.retry(key)
         self.assertNotIn("errorHint", shot_view(reopened.shots[key]))
+
+    def test_cli_timeout_applies_even_when_it_never_reads_a_large_prompt(self):
+        started = time.monotonic()
+        with patch("lqa.agent.REVIEW_TIMEOUT", 0.5), self.assertRaises(subprocess.TimeoutExpired):
+            run_review_cli([sys.executable, "-c", "import time; time.sleep(8)"],
+                           input=b"synthetic" * 65536, cwd=self.root, current=lambda: True)
+        self.assertLess(time.monotonic() - started, 5)
 
     def test_local_analysis_timeout_explains_why_the_cli_stopped(self):
         self.store.add(self.image, "menu.png", self.proj)
