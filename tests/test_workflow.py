@@ -313,18 +313,37 @@ class Workflow(unittest.TestCase):
 
     def test_cli_timeout_applies_even_when_it_never_reads_a_large_prompt(self):
         started = time.monotonic()
-        with patch("lqa.agent.REVIEW_TIMEOUT", 0.5), self.assertRaises(subprocess.TimeoutExpired):
+        with self.assertRaises(subprocess.TimeoutExpired):
             run_review_cli([sys.executable, "-c", "import time; time.sleep(8)"],
-                           input=b"synthetic" * 65536, cwd=self.root, current=lambda: True)
+                           input=b"synthetic" * 65536, cwd=self.root, current=lambda: True, timeout=0.5)
         self.assertLess(time.monotonic() - started, 5)
 
-    def test_local_analysis_timeout_explains_why_the_cli_stopped(self):
-        self.store.add(self.image, "menu.png", self.proj)
-        shot, project = self.claim_after_preview()
-        timeout = subprocess.TimeoutExpired(["codex", "private-path"], 240)
-        with patch("lqa.agent.run_review_cli", side_effect=timeout), self.assertRaisesRegex(RuntimeError, "4 分钟") as error:
-            analyze("codex", shot, project, self.store.folder(shot))
-        self.assertNotIn("private-path", str(error.exception))
+    def test_background_review_cli_can_finish_past_the_old_deadline(self):
+        with patch("lqa.agent.time", wraps=time) as clock:
+            clock.monotonic.side_effect = [100, 341, 342]
+            result = run_review_cli([sys.executable, "-c", "import sys,time; time.sleep(.8); sys.stderr.write('finished')"],
+                                    input=b"synthetic", cwd=self.root, current=lambda: True)
+        self.assertEqual((result.returncode, result.stderr), (0, b"finished"))
+
+    def test_stopped_analysis_releases_the_queue_and_can_be_retried(self):
+        first = self.store.add(self.image, "first.png", self.proj)
+        second = self.store.add(self.image, "second.png", self.proj)
+        shot, _ = self.claim_after_preview()
+        self.clock.return_value += 280
+        self.store.stop_review(first, shot["analysisStarted"])
+        self.store.complete(first, shot["revision"], {"summary": "late result", "issues": []})
+        archived = Store(self.root).shots[first]
+        self.assertEqual((archived["status"], archived["analysisSeconds"], archived["summary"]), ("stopped", 280, ""))
+        self.assertTrue((self.store.folder(shot) / shot["original"]).is_file())
+        following, _ = self.store.claim()
+        self.assertEqual(following["id"], second)
+        self.store.complete(second, following["revision"], {"summary": "done", "issues": []})
+        self.store.retry(first)
+        retried, _ = self.store.claim()
+        self.assertEqual(retried["id"], first)
+        with self.assertRaises(Conflict):
+            self.store.stop_review(first, shot["analysisStarted"])
+        self.assertTrue(self.store.is_running(first, retried["revision"]))
 
     def test_full_reference_and_image_are_given_to_cli(self):
         raw = ("id,source,target\n" + "\n".join(f"line{i},Start,开始" for i in range(2500))).encode()

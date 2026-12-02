@@ -302,6 +302,9 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/retry":
                 store.retry(form["id"])
                 agent.wake.set()
+            elif path == "/api/stop-analysis":
+                store.stop_review(form["id"], form["started"])
+                agent.wake.set()
             elif path == "/api/resolve":
                 store.resolve(form["id"], form["index"], form["revision"], form["resolved"])
             elif path == "/api/duration":

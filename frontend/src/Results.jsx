@@ -8,7 +8,7 @@ import { api, displayTime, openShot, reportError } from "./api";
 import { EmptyState, Keycaps } from "./Common";
 import { MANAGED_PROVIDER } from "./GatewaySettings";
 
-const statuses = { queued: "排队中", running: "分析中", done: "已分析", error: "分析失败" };
+const statuses = { queued: "排队中", running: "分析中", done: "已分析", error: "分析失败", stopped: "已停止" };
 const analysisStages = {
   preparing: "准备截图和参考文本",
   starting: "启动 Codex",
@@ -47,9 +47,15 @@ export function Shots({ state, refresh }) {
         </span>}
       </span>
     </button></CardContent>
-    {["done", "error"].includes(shot.status) && <Accordion type="single" collapsible className="shot-review"><AccordionItem value="report">
+    {shot.status === "running" && Number.isFinite(shot.analysisStarted) && <div className="px-4 pb-3">
+      <Button type="button" size="sm" variant="outline" data-stop-analysis={shot.id}
+        onClick={() => api("/api/stop-analysis", { id: shot.id, started: shot.analysisStarted }).then(refresh).catch(reportError)}>
+        停止分析
+      </Button>
+    </div>}
+    {["done", "error", "stopped"].includes(shot.status) && <Accordion type="single" collapsible className="shot-review"><AccordionItem value="report">
       <AccordionTrigger>{shot.status === "error" ? "查看失败原因" : "分析详情"}</AccordionTrigger><AccordionContent>
-        <p className="whitespace-pre-wrap">{shot.errorHint || shot.error || shot.summary}</p>
+        <p className="whitespace-pre-wrap">{shot.status === "stopped" ? "已停止这次分析，可以重新分析。" : shot.errorHint || shot.error || shot.summary}</p>
         {shot.errorHint && shot.error && <p className="hint mt-2 whitespace-pre-wrap break-words">原始信息　{shot.error}</p>}
         {shot.analysisModel !== undefined && <p className="hint mt-2">模型 · {shot.analysisModel || "跟随 Codex 默认模型"}{shot.modelProvider && "　提供方 · " + (shot.modelProvider === MANAGED_PROVIDER ? "自定义网关" : shot.modelProvider)}</p>}
         {shot.modelProvider === MANAGED_PROVIDER && !shot.reasoningEffort && <p className="hint mt-2">推理强度 · 跟随模型默认</p>}

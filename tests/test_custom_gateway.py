@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -73,6 +74,18 @@ class CustomGateway(unittest.TestCase):
         self.assertNotIn(b"synthetic-token", store.config_path.read_bytes())
         self.assertFalse(store.shots)
         self.assertEqual(gateway_credentials({"baseUrl": self.base}, cfg["customGateway"]), (self.base, "synthetic-token"))
+
+    def test_gateway_probe_timeout_has_a_separate_message(self):
+        agent = Agent(Store(self.root))
+        form = dict(baseUrl=self.base, apiKey="synthetic-token", analysisModel="demo/vision", reasoningEffort="")
+        timeout = subprocess.TimeoutExpired(["codex", "fixture-directory"], 240)
+        with patch("lqa.agent.gateway_executable", return_value=("codex", "local")), \
+                patch("lqa.agent.run_review_cli", side_effect=timeout) as cli, \
+                self.assertRaisesRegex(ValueError, "网关测试在 4 分钟内没有返回结果") as error:
+            agent.connect_gateway(form)
+        self.assertEqual(cli.call_args.kwargs["timeout"], 240)
+        self.assertNotIn("fixture-directory", str(error.exception))
+        self.assertFalse(agent.store.config["agent"])
 
     @unittest.skipUnless(os.name == "nt", "Windows DPAPI")
     def test_saved_key_is_only_reused_at_its_original_address(self):

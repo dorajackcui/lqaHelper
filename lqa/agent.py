@@ -23,7 +23,7 @@ from .store import Conflict, DEFAULT_REASONING_EFFORT, MODEL_EFFORTS, read_json
 ASSETS = Path(__file__).resolve().parent.parent / "resources"
 SCHEMA = ASSETS / "report.schema.json"
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-REVIEW_TIMEOUT = 240
+GATEWAY_TEST_TIMEOUT = 240
 
 
 def review_error_hint(detail, provider="", effort=None, *, setup=False):
@@ -202,11 +202,11 @@ def read_review_events(events):
     return stage, diagnostic
 
 
-def run_review_cli(args, *, input, cwd, current, env=None, progress=None):
+def run_review_cli(args, *, input, cwd, current, env=None, progress=None, timeout=None):
     if not current():
         return None
     events_path = cwd / "events.jsonl"
-    # Files let wait() enforce the deadline even when a CLI never reads stdin or a helper inherits stderr.
+    # File-backed streams keep cancellation responsive when stdin goes unread or a helper inherits stderr.
     with (tempfile.TemporaryFile(dir=cwd) as prompt, tempfile.TemporaryFile(dir=cwd) as errors,
           events_path.open("wb") as output, events_path.open("rb") as events):
         prompt.write(input)
@@ -214,7 +214,7 @@ def run_review_cli(args, *, input, cwd, current, env=None, progress=None):
         with subprocess.Popen(args, stdin=prompt, stdout=output, stderr=errors,
                               cwd=cwd, env=env, creationflags=HIDDEN) as process:
             job = own_review_process(process)
-            deadline = time.monotonic() + REVIEW_TIMEOUT
+            deadline = time.monotonic() + timeout if timeout is not None else None
             diagnostic = ""
             try:
                 if progress:
@@ -224,11 +224,14 @@ def run_review_cli(args, *, input, cwd, current, env=None, progress=None):
                     diagnostic = reported or diagnostic
                     if progress and stage:
                         progress(stage)
-                    left = deadline - time.monotonic()
-                    if left <= 0:
-                        raise subprocess.TimeoutExpired(args, REVIEW_TIMEOUT)
+                    wait = 0.5
+                    if deadline is not None:
+                        left = deadline - time.monotonic()
+                        if left <= 0:
+                            raise subprocess.TimeoutExpired(args, timeout)
+                        wait = min(wait, left)
                     try:
-                        process.wait(timeout=min(0.5, left))
+                        process.wait(timeout=wait)
                     except subprocess.TimeoutExpired:
                         continue
                     size = errors.seek(0, os.SEEK_END)
@@ -249,7 +252,8 @@ def run_review_cli(args, *, input, cwd, current, env=None, progress=None):
     return None
 
 
-def review(exe, work, images, prompt, model, effort, *, provider="", gateway=None, current=lambda: True, progress=None):
+def review(exe, work, images, prompt, model, effort, *, provider="", gateway=None,
+           current=lambda: True, progress=None, timeout=None):
     result_file = work / "result.json"
     args = [str(exe), "exec"]
     if model:
@@ -267,14 +271,13 @@ def review(exe, work, images, prompt, model, effort, *, provider="", gateway=Non
         options["progress"] = progress
     if gateway:
         options["env"] = gateway_environment(work, Path(exe), *gateway)
-    try:
-        result = run_review_cli(args + ["-"], **options)
-        if not gateway and result is not None and result.returncode and current():
-            override = compatible_catalog_args(result.stderr.decode("utf-8", "replace"), work, effort)
-            if override:
-                result = run_review_cli(args + override + ["-"], **options)
-    except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(f"Codex 在 {REVIEW_TIMEOUT // 60} 分钟内没有返回结果，请稍后重试。") from exc
+    if timeout is not None:
+        options["timeout"] = timeout
+    result = run_review_cli(args + ["-"], **options)
+    if not gateway and result is not None and result.returncode and current():
+        override = compatible_catalog_args(result.stderr.decode("utf-8", "replace"), work, effort)
+        if override:
+            result = run_review_cli(args + override + ["-"], **options)
     if result is None:
         return None
     if result.returncode:
@@ -359,7 +362,9 @@ class Agent:
                     result = review(exe, Path(temp), [ASSETS / "gateway-test.png"],
                                     "这是一张合成测试图。请在 summary 中简述图中的图形，issues 返回空数组。",
                                     model, effort, provider=MANAGED_PROVIDER, gateway=(base_url, key),
-                                    current=lambda: not self.stop.is_set())
+                                    current=lambda: not self.stop.is_set(), timeout=GATEWAY_TEST_TIMEOUT)
+                except subprocess.TimeoutExpired:
+                    raise ValueError(f"网关测试在 {GATEWAY_TEST_TIMEOUT // 60} 分钟内没有返回结果，请稍后重试。") from None
                 except (OSError, ValueError, RuntimeError) as exc:
                     reason = str(exc).replace(key, "[API Key]")
                     hint = review_error_hint(reason, MANAGED_PROVIDER, effort, setup=True)

@@ -502,20 +502,32 @@ class Store:
                 if shot.get("analysisStage") != stage:
                     self.shots[key] = dict(shot, analysisStage=stage)
 
+    def _finish_review(self, shot, **changes):
+        if "analysisStarted" in shot:
+            changes["analysisSeconds"] = max(0, round(time.time() - shot["analysisStarted"]))
+        self.commit(dict(shot, **changes))
+
     def complete(self, key, revision, report=None, error=""):
         with self.lock:
             if not self.is_running(key, revision):
                 return
             shot = self.shots[key]
-            if "analysisStarted" in shot:
-                shot = dict(shot, analysisSeconds=max(0, round(time.time() - shot["analysisStarted"])))
             if error:
-                self.commit(dict(shot, status="error", error=error))
+                self._finish_review(shot, status="error", error=error)
                 return
             resolved = {issue_key(i) for i in shot["issues"] if i.get("resolved")}
             issues = [dict(i, resolved=issue_key(i) in resolved) for i in report["issues"]]
-            self.commit(dict(shot, status="done", summary=report["summary"], issues=issues,
-                             analyzedRevision=revision, error=""))
+            self._finish_review(shot, status="done", summary=report["summary"], issues=issues,
+                                analyzedRevision=revision, error="")
+
+    def stop_review(self, key, started):
+        with self.lock:
+            shot = self.shots[key]
+            if shot["status"] != "running":
+                return
+            if shot.get("analysisStarted") != started:
+                raise Conflict("这张截图已开始另一轮分析，请刷新列表后再停止。")
+            self._finish_review(shot, status="stopped", error="")
 
     def retry(self, key):
         with self.lock:

@@ -8,6 +8,7 @@ const operations = {
   "/api/hotkey-keys": "读取可用快捷键", "/api/quit": "退出工作台",
   "/api/project": "保存项目", "/api/import": "导入截图", "/api/edit": "保存标注", "/api/delete": "删除截图",
   "/api/retry": "提交重新分析", "/api/related-entries": "读取相关条目", "/api/editor/open": "打开截图",
+  "/api/stop-analysis": "停止截图分析",
   "/api/capture-settings": "保存截屏设置", "/api/reasoning-effort": "保存推理强度", "/api/resolve": "更新问题状态",
 };
 
